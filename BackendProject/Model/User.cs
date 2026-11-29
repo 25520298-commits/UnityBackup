@@ -1,28 +1,27 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 
-namespace GameBackend.Models
+namespace GameBackend.Models;
+
+[Table("Users")]
+public class User
 {
-    public class User
-    {
-        [Key]
-        [MaxLength(6)]
-        public string Id { get; set; } = string.Empty;
+    [Key]
+    [Column("UserId")]
+    public string Id { get; set; } = string.Empty;
 
-        [Required]
-        [MaxLength(150)]
-        public string Email { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string PasswordHash { get; set; } = string.Empty;
+    public string? PlayFabId { get; set; }
+    public Guid? NakamaUserId { get; set; }
+    public string? RefreshTokenHash { get; set; }
+    public DateTime? RefreshTokenExpiresAt { get; set; }
+    public string? ResetToken { get; set; }
 
-        [Required]
-        [MaxLength(50)]
-        public string Username { get; set; } = string.Empty;
+    [Column("ResetTokenExpiresAt")]
+    public DateTime? ResetTokenExpiry { get; set; }
 
-        [Required]
-        [MaxLength(255)]
-        public string PasswordHash { get; set; } = string.Empty;
-
-        [MaxLength(128)]
-        public string? ResetToken { get; set; }
-
-        public DateTime? ResetTokenExpiry { get; set; }
-    }
+    public int TokenVersion { get; set; } = 1;
+    public bool IsActive { get; set; } = true;
 }

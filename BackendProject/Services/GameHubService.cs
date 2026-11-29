@@ -31,80 +31,89 @@ public class GameHubService
         IReadOnlyList<ParticipantResultDto> results,
         CancellationToken ct = default)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-
-        var match = await _db.Matches
-            .Include(m => m.Participants)
-            .FirstOrDefaultAsync(m => m.MatchId == matchId, ct);
-
-        if (match == null)
-            return false;
-
-        if (match.Status == MatchStatuses.Completed)
+        var strategy = _db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
         {
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+
+            var match = await _db.Matches
+                .Include(m => m.Participants)
+                .FirstOrDefaultAsync(m => m.MatchId == matchId, ct);
+
+            if (match == null)
+                return false;
+
+            if (match.Status == MatchStatuses.Completed)
+                return true;
+
+            var seasonExists = await _db.Seasons.AnyAsync(s => s.SeasonId == seasonId, ct);
+            if (!seasonExists)
+                throw new KeyNotFoundException($"SeasonId {seasonId} không tồn tại.");
+
+            match.Status = MatchStatuses.Completed;
+            match.WinnerUserId = winnerUserId;
+            match.EndedAt = DateTime.UtcNow;
+
+            foreach (var item in results)
+            {
+                var team = string.IsNullOrWhiteSpace(item.Team) ? "Solo" : item.Team.Trim();
+                if (team.Length > 16)
+                    team = team[..16];
+
+                var participant = match.Participants.FirstOrDefault(p => p.UserId == item.UserId);
+                if (participant == null)
+                {
+                    participant = new MatchParticipant
+                    {
+                        MatchId = match.MatchId,
+                        UserId = item.UserId
+                    };
+                    match.Participants.Add(participant);
+                }
+
+                participant.Team = team;
+                participant.Score = item.Score;
+                participant.Kills = item.Kills;
+                participant.Deaths = item.Deaths;
+                participant.Assists = item.Assists;
+                participant.RatingDelta = item.RatingDelta;
+                participant.IsWinner = item.IsWinner;
+                participant.LeftAt ??= DateTime.UtcNow;
+
+                var ratingRow = await _db.PlayerRatings.FindAsync(
+                    [item.UserId, seasonId, queueType], ct);
+
+                if (ratingRow == null)
+                {
+                    ratingRow = new PlayerRating
+                    {
+                        UserId = item.UserId,
+                        SeasonId = seasonId,
+                        QueueType = queueType,
+                        Rating = 1000
+                    };
+                    _db.PlayerRatings.Add(ratingRow);
+                }
+
+                ratingRow.Rating = Math.Max(0, ratingRow.Rating + item.RatingDelta);
+                if (item.IsWinner)
+                {
+                    ratingRow.Wins += 1;
+                    ratingRow.WinStreak = ratingRow.WinStreak >= 0 ? ratingRow.WinStreak + 1 : 1;
+                }
+                else
+                {
+                    ratingRow.Losses += 1;
+                    ratingRow.WinStreak = ratingRow.WinStreak <= 0 ? ratingRow.WinStreak - 1 : -1;
+                }
+
+                ratingRow.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             return true;
-        }
-
-        match.Status = MatchStatuses.Completed;
-        match.WinnerUserId = winnerUserId;
-        match.EndedAt = DateTime.UtcNow;
-
-        foreach (var item in results)
-        {
-            var participant = match.Participants.FirstOrDefault(p => p.UserId == item.UserId);
-            if (participant == null)
-            {
-                participant = new MatchParticipant
-                {
-                    MatchId = match.MatchId,
-                    UserId = item.UserId
-                };
-                match.Participants.Add(participant);
-            }
-
-            participant.Team = item.Team;
-            participant.Score = item.Score;
-            participant.Kills = item.Kills;
-            participant.Deaths = item.Deaths;
-            participant.Assists = item.Assists;
-            participant.RatingDelta = item.RatingDelta;
-            participant.IsWinner = item.IsWinner;
-            participant.LeftAt ??= DateTime.UtcNow;
-
-            var ratingRow = await _db.PlayerRatings.FindAsync(
-                [item.UserId, seasonId, queueType], ct);
-
-            if (ratingRow == null)
-            {
-                ratingRow = new PlayerRating
-                {
-                    UserId = item.UserId,
-                    SeasonId = seasonId,
-                    QueueType = queueType,
-                    Rating = 1000
-                };
-                _db.PlayerRatings.Add(ratingRow);
-            }
-
-            ratingRow.Rating = Math.Max(0, ratingRow.Rating + item.RatingDelta);
-            if (item.IsWinner)
-            {
-                ratingRow.Wins += 1;
-                ratingRow.WinStreak = ratingRow.WinStreak >= 0 ? ratingRow.WinStreak + 1 : 1;
-            }
-            else
-            {
-                ratingRow.Losses += 1;
-                ratingRow.WinStreak = ratingRow.WinStreak <= 0 ? ratingRow.WinStreak - 1 : -1;
-            }
-
-            ratingRow.UpdatedAt = DateTime.UtcNow;
-        }
-
-        await _db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return true;
+        });
     }
 
     public Task<List<PlayerRating>> GetTopLeaderboardAsync(
@@ -128,12 +137,16 @@ public class GameHubService
         string content,
         CancellationToken ct = default)
     {
-        var trimmed = content.Trim();
-        if (string.IsNullOrWhiteSpace(trimmed))
+        if (string.IsNullOrWhiteSpace(content))
             throw new ArgumentException("Chat message cannot be empty.", nameof(content));
 
+        var trimmed = content.Trim();
         if (trimmed.Length > 1000)
             trimmed = trimmed[..1000];
+
+        var channelExists = await _db.ChatChannels.AnyAsync(c => c.ChannelId == channelId, ct);
+        if (!channelExists)
+            throw new KeyNotFoundException("Không tìm thấy kênh chat.");
 
         var message = new ChatMessage
         {

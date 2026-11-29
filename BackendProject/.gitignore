@@ -1,9 +1,12 @@
-@"
 bin/
 obj/
 publish/
+publish*/
+*.zip
+meow@*
 .vs/
 .idea/
+.proxyai/
 *.user
 *.suo
 *.db
@@ -12,4 +15,3 @@ publish/
 appsettings.Development.json
 appsettings.Production.json
 appsettings.json
-"@ | Out-File -FilePath .gitignore -Encoding utf8

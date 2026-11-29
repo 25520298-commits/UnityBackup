@@ -21,6 +21,7 @@ public class AppDbContext : DbContext
             entity.HasKey(u => u.Id);
 
             entity.Property(u => u.Id)
+                .HasColumnName("UserId")
                 .HasMaxLength(16)
                 .IsRequired();
 
@@ -35,10 +36,31 @@ public class AppDbContext : DbContext
             entity.Property(u => u.PasswordHash)
                 .IsRequired();
 
+            entity.Property(u => u.PlayFabId)
+                .HasMaxLength(32);
+
+            entity.Property(u => u.NakamaUserId);
+
+            entity.Property(u => u.RefreshTokenHash)
+                .HasMaxLength(256);
+
+            entity.Property(u => u.RefreshTokenExpiresAt);
+
             entity.Property(u => u.ResetToken)
                 .HasMaxLength(32);
 
-            entity.Property(u => u.ResetTokenExpiry);
+            entity.Property(u => u.ResetTokenExpiry)
+                .HasColumnName("ResetTokenExpiresAt");
+
+            entity.Property(u => u.TokenVersion)
+                .HasDefaultValue(1)
+                .ValueGeneratedNever()
+                .IsRequired();
+
+            entity.Property(u => u.IsActive)
+                .HasDefaultValue(true)
+                .ValueGeneratedNever()
+                .IsRequired();
 
             entity.HasIndex(u => u.Email)
                 .IsUnique();

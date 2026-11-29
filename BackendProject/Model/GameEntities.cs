@@ -18,6 +18,7 @@ public class Match
     public int? WinnerUserId { get; set; }
     public DateTime StartedAt { get; set; }
     public DateTime? EndedAt { get; set; }
+    public string? MetadataJson { get; set; }
 
     public ICollection<MatchParticipant> Participants { get; set; } = new List<MatchParticipant>();
 }
