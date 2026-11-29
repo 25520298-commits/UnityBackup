@@ -1,14 +1,50 @@
 ﻿using GameBackend.Models;
 using Microsoft.EntityFrameworkCore;
 
-namespace GameBackend
-{
-    public class AppDbContext : DbContext
-    {
-        public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
-        {
-        }
+namespace GameBackend;
 
-        public DbSet<User> Users => Set<User>();
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    {
+    }
+
+    public DbSet<User> Users => Set<User>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<User>(entity =>
+        {
+            entity.ToTable("Users");
+            entity.HasKey(u => u.Id);
+
+            entity.Property(u => u.Id)
+                .HasMaxLength(16)
+                .IsRequired();
+
+            entity.Property(u => u.Email)
+                .HasMaxLength(256)
+                .IsRequired();
+
+            entity.Property(u => u.Username)
+                .HasMaxLength(100)
+                .IsRequired();
+
+            entity.Property(u => u.PasswordHash)
+                .IsRequired();
+
+            entity.Property(u => u.ResetToken)
+                .HasMaxLength(32);
+
+            entity.Property(u => u.ResetTokenExpiry);
+
+            entity.HasIndex(u => u.Email)
+                .IsUnique();
+
+            entity.HasIndex(u => u.Username)
+                .IsUnique();
+        });
     }
 }

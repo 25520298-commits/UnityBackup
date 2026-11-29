@@ -64,6 +64,16 @@ namespace GameBackend.Controllers
             await _context.SaveChangesAsync();
         }
 
+        private bool HasValidEmailConfig()
+        {
+            var senderEmail = _configuration["EmailSettings:SenderEmail"];
+            var appPassword = _configuration["EmailSettings:AppPassword"];
+
+            return !string.IsNullOrWhiteSpace(senderEmail) &&
+                   !string.IsNullOrWhiteSpace(appPassword) &&
+                   appPassword != "16_KY_TU_APP_PASSWORD_GMAIL";
+        }
+
         // ==================== 1. API ĐĂNG KÝ ====================
         [HttpPost("register")]
         public async Task<IActionResult> Register([FromBody] RegisterRequest request)
@@ -108,6 +118,9 @@ namespace GameBackend.Controllers
             var titleId = _configuration["PlayFab:TitleId"];
             var secretKey = _configuration["PlayFab:SecretKey"];
 
+            if (string.IsNullOrWhiteSpace(titleId) || string.IsNullOrWhiteSpace(secretKey))
+                return StatusCode(500, new { message = "Thiếu cấu hình PlayFab TitleId hoặc SecretKey." });
+
             var client = _httpClientFactory.CreateClient();
             client.DefaultRequestHeaders.Add("X-SecretKey", secretKey);
 
@@ -127,17 +140,25 @@ namespace GameBackend.Controllers
                 return StatusCode(502, new { message = "Không thể kết nối dịch vụ PlayFab", detail = error });
             }
 
-            using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            using var doc = await JsonDocument.ParseAsync(stream);
             var data = doc.RootElement.GetProperty("data");
+
+            string? entityToken = null;
+            if (data.TryGetProperty("EntityToken", out var entityTokenObj) &&
+                entityTokenObj.TryGetProperty("EntityToken", out var entityTokenProp))
+            {
+                entityToken = entityTokenProp.GetString();
+            }
 
             return Ok(new
             {
                 token = jwtToken,
                 userId = user.Id,
                 username = user.Username,
-                playFabId = data.GetProperty("PlayFabId").GetString(),
-                sessionTicket = data.GetProperty("SessionTicket").GetString(),
-                entityToken = data.GetProperty("EntityToken").GetProperty("EntityToken").GetString()
+                playFabId = data.TryGetProperty("PlayFabId", out var pfId) ? pfId.GetString() : null,
+                sessionTicket = data.TryGetProperty("SessionTicket", out var ticket) ? ticket.GetString() : null,
+                entityToken
             });
         }
 
@@ -195,11 +216,7 @@ namespace GameBackend.Controllers
             user.ResetTokenExpiry = expiresAt;
             await _context.SaveChangesAsync();
 
-            var appPassword = _configuration["EmailSettings:AppPassword"];
-            bool hasEmailConfig = !string.IsNullOrWhiteSpace(appPassword)
-                                  && appPassword != "16_KY_TU_APP_PASSWORD_GMAIL";
-
-            if (hasEmailConfig)
+            if (HasValidEmailConfig())
             {
                 await SendResetEmailAsync(user.Email, user.ResetToken, (int)lifetime.TotalMinutes);
                 return Ok(new
@@ -226,7 +243,7 @@ namespace GameBackend.Controllers
         [HttpPost("reset-password")]
         public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
         {
-            var normalizedToken = request.Token?.Trim();
+            var normalizedToken = request.Token.Trim();
             if (string.IsNullOrWhiteSpace(normalizedToken))
                 return BadRequest(new { message = "Vui lòng nhập mã xác nhận!" });
 
@@ -236,15 +253,9 @@ namespace GameBackend.Controllers
 
             var now = DateTime.UtcNow;
 
-            User? user;
-            if (normalizedEmail != null)
-            {
-                user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
-            }
-            else
-            {
-                user = await _context.Users.FirstOrDefaultAsync(u => u.ResetToken == normalizedToken);
-            }
+            var user = normalizedEmail != null
+                ? await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail)
+                : await _context.Users.FirstOrDefaultAsync(u => u.ResetToken == normalizedToken);
 
             if (user == null || string.IsNullOrWhiteSpace(user.ResetToken))
                 return BadRequest(new { message = "Mã xác nhận không hợp lệ hoặc đã hết hạn!" });
@@ -282,7 +293,6 @@ namespace GameBackend.Controllers
         private string GenerateJwtToken(User user)
         {
             var jwtKey = _configuration["Jwt:Key"] ?? throw new InvalidOperationException("Thiếu Jwt:Key");
-            Console.WriteLine($"[DEBUG JWT] KeyLen={jwtKey.Length} | Key={jwtKey}");
 
             var tokenHandler = new JwtSecurityTokenHandler();
             var key = Encoding.UTF8.GetBytes(jwtKey);
@@ -307,10 +317,20 @@ namespace GameBackend.Controllers
 
         private async Task SendResetEmailAsync(string toEmail, string resetToken, int expireMinutes)
         {
+            var senderName = _configuration["EmailSettings:SenderName"];
+            if (string.IsNullOrWhiteSpace(senderName))
+                senderName = "Game Support";
+
+            var senderEmail = _configuration["EmailSettings:SenderEmail"];
+            if (string.IsNullOrWhiteSpace(senderEmail))
+                throw new InvalidOperationException("Thiếu cấu hình EmailSettings:SenderEmail");
+
+            var appPassword = _configuration["EmailSettings:AppPassword"];
+            if (string.IsNullOrWhiteSpace(appPassword))
+                throw new InvalidOperationException("Thiếu cấu hình EmailSettings:AppPassword");
+
             var email = new MimeMessage();
-            email.From.Add(new MailboxAddress(
-                _configuration["EmailSettings:SenderName"] ?? "Game Support",
-                _configuration["EmailSettings:SenderEmail"]));
+            email.From.Add(new MailboxAddress(senderName, senderEmail));
             email.To.Add(MailboxAddress.Parse(toEmail));
             email.Subject = "Mã khôi phục mật khẩu tài khoản Game";
             email.Body = new TextPart("html")
@@ -322,13 +342,15 @@ namespace GameBackend.Controllers
             };
 
             using var smtp = new SmtpClient();
-            var smtpServer = _configuration["EmailSettings:SmtpServer"] ?? "smtp.gmail.com";
-            var smtpPort = int.Parse(_configuration["EmailSettings:SmtpPort"] ?? "587");
+            var smtpServer = _configuration["EmailSettings:SmtpServer"];
+            if (string.IsNullOrWhiteSpace(smtpServer))
+                smtpServer = "smtp.gmail.com";
+
+            var smtpPortValue = _configuration["EmailSettings:SmtpPort"];
+            var smtpPort = int.TryParse(smtpPortValue, out var parsedPort) ? parsedPort : 587;
 
             await smtp.ConnectAsync(smtpServer, smtpPort, SecureSocketOptions.StartTls);
-            await smtp.AuthenticateAsync(
-                _configuration["EmailSettings:SenderEmail"],
-                _configuration["EmailSettings:AppPassword"]);
+            await smtp.AuthenticateAsync(senderEmail, appPassword);
             await smtp.SendAsync(email);
             await smtp.DisconnectAsync(true);
         }
