@@ -3,6 +3,11 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GameBackend;
 
+/// <summary>
+/// DbContext quản lý xác thực tài khoản và liên kết định danh (PlayFab, Nakama).
+/// Dùng chung database PostgreSQL 'gameauthdb' (container fps-nakama-postgres, port 5433) với GameDbContext
+/// nhưng tách riêng migration tại thư mục Migrations/App để độc lập với schema gameplay.
+/// </summary>
 public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
@@ -20,6 +25,7 @@ public class AppDbContext : DbContext
             entity.ToTable("Users");
             entity.HasKey(u => u.Id);
 
+            // Ánh xạ property Id (mã 6 chữ số dạng chuỗi) sang cột UserId trong PostgreSQL
             entity.Property(u => u.Id)
                 .HasColumnName("UserId")
                 .HasMaxLength(16)
@@ -39,6 +45,7 @@ public class AppDbContext : DbContext
             entity.Property(u => u.PlayFabId)
                 .HasMaxLength(32);
 
+            // UUID người dùng bên Nakama được đồng bộ sau khi đăng nhập thành công
             entity.Property(u => u.NakamaUserId);
 
             entity.Property(u => u.RefreshTokenHash)
@@ -49,9 +56,11 @@ public class AppDbContext : DbContext
             entity.Property(u => u.ResetToken)
                 .HasMaxLength(32);
 
+            // Giữ tên cột ResetTokenExpiresAt nhất quán với schema hiện có
             entity.Property(u => u.ResetTokenExpiry)
                 .HasColumnName("ResetTokenExpiresAt");
 
+            // Dùng ValueGeneratedNever để EF Core luôn gửi giá trị từ ứng dụng, tránh ghi đè ngoài ý muốn bởi sentinel của bool/int
             entity.Property(u => u.TokenVersion)
                 .HasDefaultValue(1)
                 .ValueGeneratedNever()
@@ -62,6 +71,7 @@ public class AppDbContext : DbContext
                 .ValueGeneratedNever()
                 .IsRequired();
 
+            // Ràng buộc duy nhất cho Email và Username để chống đăng ký trùng ở mức DB
             entity.HasIndex(u => u.Email)
                 .IsUnique();
 

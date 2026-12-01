@@ -2,19 +2,21 @@
 
 namespace GameBackend.Services;
 
+public sealed record NakamaSessionResult(
+    string NakamaUserId,
+    string Token,
+    string RefreshToken);
+
 public interface INakamaService
 {
-    Task<NakamaSessionResult?> EnsureNakamaAccountAsync(User user, CancellationToken cancellationToken = default);
+    Task<NakamaSessionResult?> EnsureNakamaAccountAsync(User user, CancellationToken ct = default);
 
     Task<bool> SyncAccountStatusAsync(
         string userId,
-        Guid? nakamaUserId,
+        string? nakamaUserId,
         bool isActive,
         int tokenVersion,
-        CancellationToken cancellationToken = default);
+        CancellationToken ct = default);
 
-    Task<string?> CallServerRpcAsync(
-        string rpcId,
-        object payload,
-        CancellationToken cancellationToken = default);
+    Task<string?> CallRpcAsync(string rpcId, object payload, CancellationToken ct = default);
 }

@@ -5,7 +5,6 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using BCrypt.Net;
 using GameBackend.Models;
 using GameBackend.Services;
 using MailKit.Net.Smtp;
@@ -19,6 +18,11 @@ using MimeKit;
 
 namespace GameBackend.Controllers
 {
+    /// <summary>
+    /// Controller xử lý toàn bộ luồng xác thực người chơi:
+    /// Đăng ký, Đăng nhập (gộp JWT + Nakama + PlayFab), Đổi mật khẩu, Quên mật khẩu & Đặt lại mật khẩu.
+    /// Áp dụng Rate Limiting "AuthPolicy" để chống brute-force và spam.
+    /// </summary>
     [EnableRateLimiting("AuthPolicy")]
     [Route("api/[controller]")]
     [ApiController]
@@ -72,10 +76,22 @@ namespace GameBackend.Controllers
             await _context.SaveChangesAsync();
         }
 
+        private (string? Server, int Port, string? SenderName, string? SenderEmail, string? AppPassword) GetEmailSettings()
+        {
+            // Ưu tiên nhóm key EmailSettings:*, fallback sang Smtp:* để tương thích cấu hình cũ
+            var server = _configuration["EmailSettings:SmtpServer"] ?? _configuration["Smtp:Host"];
+            var portRaw = _configuration["EmailSettings:SmtpPort"] ?? _configuration["Smtp:Port"];
+            var senderName = _configuration["EmailSettings:SenderName"] ?? _configuration["Smtp:SenderName"];
+            var senderEmail = _configuration["EmailSettings:SenderEmail"] ?? _configuration["Smtp:SenderEmail"];
+            var appPassword = _configuration["EmailSettings:AppPassword"] ?? _configuration["Smtp:Password"];
+
+            var port = int.TryParse(portRaw, out var parsedPort) ? parsedPort : 587;
+            return (server, port, senderName, senderEmail, appPassword);
+        }
+
         private bool HasValidEmailConfig()
         {
-            var senderEmail = _configuration["EmailSettings:SenderEmail"];
-            var appPassword = _configuration["EmailSettings:AppPassword"];
+            var (_, _, _, senderEmail, appPassword) = GetEmailSettings();
 
             return !string.IsNullOrWhiteSpace(senderEmail) &&
                    !string.IsNullOrWhiteSpace(appPassword) &&
@@ -86,6 +102,7 @@ namespace GameBackend.Controllers
         [HttpPost("register")]
         public async Task<IActionResult> Register([FromBody] RegisterRequest request)
         {
+            // Chuẩn hóa Email (lowercase) và Username trước khi truy vấn AppDbContext trên PostgreSQL
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             var normalizedUsername = request.Username.Trim();
 
@@ -95,6 +112,7 @@ namespace GameBackend.Controllers
             if (await _context.Users.AnyAsync(u => u.Username == normalizedUsername))
                 return Conflict(new { message = "Tên người dùng đã tồn tại!" });
 
+            // Khởi tạo User mới với TokenVersion = 1 và IsActive = true
             var user = new User
             {
                 Id = await GenerateUniqueSixDigitIdAsync(),
@@ -105,6 +123,7 @@ namespace GameBackend.Controllers
                 IsActive = true
             };
 
+            // Thử lại tối đa 5 lần nếu xảy ra race-condition trùng UserId 6 chữ số hoặc unique constraint
             const int maxRetries = 5;
             for (var attempt = 0; attempt < maxRetries; attempt++)
             {
@@ -124,7 +143,7 @@ namespace GameBackend.Controllers
                     if (await _context.Users.AnyAsync(u => u.Username == normalizedUsername))
                         return Conflict(new { message = "Tên người dùng đã tồn tại!" });
 
-                    _logger.LogWarning(ex, "UserId collision on register attempt {Attempt}", attempt + 1);
+                    _logger.LogWarning(ex, "Trùng UserId khi đăng ký ở lần thử {Attempt}", attempt + 1);
                     user.Id = await GenerateUniqueSixDigitIdAsync();
                 }
             }
@@ -146,23 +165,28 @@ namespace GameBackend.Controllers
             if (!user.IsActive)
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Tài khoản đã bị vô hiệu hóa!" });
 
+            // Hỗ trợ cả PlayFab:SecretKey (chuẩn) và PlayFab:DeveloperSecretKey (legacy user-secrets)
             var titleId = _configuration["PlayFab:TitleId"];
-            var secretKey = _configuration["PlayFab:SecretKey"];
+            var secretKey = _configuration["PlayFab:SecretKey"] ?? _configuration["PlayFab:DeveloperSecretKey"];
 
             if (string.IsNullOrWhiteSpace(titleId) || string.IsNullOrWhiteSpace(secretKey))
                 return StatusCode(500, new { message = "Thiếu cấu hình PlayFab TitleId hoặc SecretKey." });
 
+            // Bước A: Đồng bộ / khởi tạo tài khoản bên Nakama qua custom ID (gb_{UserId})
             var nakamaSession = await _nakamaService.EnsureNakamaAccountAsync(user, HttpContext.RequestAborted);
-            var needSaveUser = false;
-
-            if (nakamaSession != null && user.NakamaUserId != nakamaSession.NakamaUserId)
+            if (nakamaSession != null &&
+                !string.IsNullOrWhiteSpace(nakamaSession.NakamaUserId) &&
+                Guid.TryParse(nakamaSession.NakamaUserId, out var parsedNakamaId) &&
+                user.NakamaUserId != parsedNakamaId)
             {
-                user.NakamaUserId = nakamaSession.NakamaUserId;
-                needSaveUser = true;
+                user.NakamaUserId = parsedNakamaId;
+                await _context.SaveChangesAsync(HttpContext.RequestAborted);
             }
 
+            // Bước B: Sinh JWT nội bộ của GameBackend (kèm token_version để hỗ trợ thu hồi phiên)
             var jwtToken = GenerateJwtToken(user);
 
+            // Bước C: Đăng nhập ServerCustomId sang PlayFab và lưu lại PlayFabId nếu chưa có
             try
             {
                 var client = _httpClientFactory.CreateClient("PlayFab");
@@ -181,7 +205,7 @@ namespace GameBackend.Controllers
                 if (!response.IsSuccessStatusCode)
                 {
                     var error = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted);
-                    _logger.LogWarning("PlayFab LoginWithServerCustomId failed ({StatusCode}) for user {UserId}: {Error}",
+                    _logger.LogWarning("PlayFab LoginWithServerCustomId thất bại ({StatusCode}) cho User {UserId}: {Error}",
                         (int)response.StatusCode, user.Id, error);
                     return StatusCode(StatusCodes.Status502BadGateway,
                         new { message = "Không thể kết nối dịch vụ PlayFab." });
@@ -192,7 +216,7 @@ namespace GameBackend.Controllers
 
                 if (!doc.RootElement.TryGetProperty("data", out var data))
                 {
-                    _logger.LogWarning("PlayFab response missing 'data' property for user {UserId}", user.Id);
+                    _logger.LogWarning("Phản hồi PlayFab thiếu trường 'data' cho User {UserId}", user.Id);
                     return StatusCode(StatusCodes.Status502BadGateway,
                         new { message = "Phản hồi từ dịch vụ PlayFab không hợp lệ." });
                 }
@@ -201,11 +225,6 @@ namespace GameBackend.Controllers
                 if (!string.IsNullOrWhiteSpace(playFabId) && user.PlayFabId != playFabId)
                 {
                     user.PlayFabId = playFabId;
-                    needSaveUser = true;
-                }
-
-                if (needSaveUser)
-                {
                     await _context.SaveChangesAsync(HttpContext.RequestAborted);
                 }
 
@@ -221,7 +240,7 @@ namespace GameBackend.Controllers
                     token = jwtToken,
                     userId = user.Id,
                     username = user.Username,
-                    nakamaUserId = user.NakamaUserId,
+                    nakamaUserId = user.NakamaUserId?.ToString() ?? nakamaSession?.NakamaUserId,
                     nakamaToken = nakamaSession?.Token,
                     nakamaRefreshToken = nakamaSession?.RefreshToken,
                     playFabId = user.PlayFabId ?? playFabId,
@@ -231,7 +250,7 @@ namespace GameBackend.Controllers
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
             {
-                _logger.LogError(ex, "PlayFab communication error during login for user {UserId}", user.Id);
+                _logger.LogError(ex, "Lỗi giao tiếp PlayFab khi đăng nhập User {UserId}", user.Id);
                 return StatusCode(StatusCodes.Status502BadGateway,
                     new { message = "Dịch vụ PlayFab tạm thời không phản hồi, vui lòng thử lại sau." });
             }
@@ -256,13 +275,14 @@ namespace GameBackend.Controllers
             if (!BCrypt.Net.BCrypt.Verify(request.OldPassword, user.PasswordHash))
                 return BadRequest(new { message = "Mật khẩu hiện tại không chính xác!" });
 
+            // Cập nhật hash mật khẩu mới và tăng TokenVersion để đồng bộ sang Nakama
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
-                user.NakamaUserId,
+                user.NakamaUserId?.ToString(),
                 user.IsActive,
                 user.TokenVersion,
                 HttpContext.RequestAborted);
@@ -277,6 +297,7 @@ namespace GameBackend.Controllers
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
 
+            // Không tiết lộ sự tồn tại hay trạng thái khóa của email cho client
             if (user == null || !user.IsActive)
                 return Ok(new { message = "Nếu email tồn tại, mã khôi phục đã được gửi!" });
 
@@ -289,7 +310,7 @@ namespace GameBackend.Controllers
                 await ClearResetTokenAsync(user);
             }
 
-            // Chặn gửi trùng trong khoảng thời gian cooldown khi token vẫn còn hiệu lực
+            // Chặn gửi trùng trong khoảng thời gian cooldown 60s khi token vẫn còn hiệu lực
             if (!string.IsNullOrEmpty(user.ResetToken) &&
                 user.ResetTokenExpiry.HasValue &&
                 user.ResetTokenExpiry.Value > now &&
@@ -318,7 +339,7 @@ namespace GameBackend.Controllers
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Failed to send reset password email to {Email}", user.Email);
+                    _logger.LogError(ex, "Gửi email khôi phục mật khẩu thất bại tới {Email}", user.Email);
                     return StatusCode(StatusCodes.Status502BadGateway,
                         new { message = "Không thể gửi email khôi phục lúc này, vui lòng thử lại sau." });
                 }
@@ -345,6 +366,7 @@ namespace GameBackend.Controllers
             if (string.IsNullOrWhiteSpace(normalizedToken))
                 return BadRequest(new { message = "Vui lòng nhập mã xác nhận!" });
 
+            // Bắt buộc tra cứu theo Email + Token để tránh trùng mã OTP 6 chữ số giữa các tài khoản
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             var now = DateTime.UtcNow;
 
@@ -371,7 +393,7 @@ namespace GameBackend.Controllers
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
-                user.NakamaUserId,
+                user.NakamaUserId?.ToString(),
                 user.IsActive,
                 user.TokenVersion,
                 HttpContext.RequestAborted);
@@ -394,6 +416,8 @@ namespace GameBackend.Controllers
         private string GenerateJwtToken(User user)
         {
             var jwtKey = _configuration["Jwt:Key"] ?? throw new InvalidOperationException("Thiếu Jwt:Key");
+            var jwtIssuer = _configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("Thiếu Jwt:Issuer");
+            var jwtAudience = _configuration["Jwt:Audience"] ?? throw new InvalidOperationException("Thiếu Jwt:Audience");
 
             var tokenHandler = new JwtSecurityTokenHandler();
             var key = Encoding.UTF8.GetBytes(jwtKey);
@@ -408,8 +432,8 @@ namespace GameBackend.Controllers
                     new Claim("token_version", user.TokenVersion.ToString())
                 }),
                 Expires = DateTime.UtcNow.AddHours(2),
-                Issuer = _configuration["Jwt:Issuer"],
-                Audience = _configuration["Jwt:Audience"],
+                Issuer = jwtIssuer,
+                Audience = jwtAudience,
                 SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
             };
 
@@ -419,17 +443,19 @@ namespace GameBackend.Controllers
 
         private async Task SendResetEmailAsync(string toEmail, string resetToken, int expireMinutes, CancellationToken ct)
         {
-            var senderName = _configuration["EmailSettings:SenderName"];
+            var (smtpServer, smtpPort, senderName, senderEmail, appPassword) = GetEmailSettings();
+
             if (string.IsNullOrWhiteSpace(senderName))
                 senderName = "Game Support";
 
-            var senderEmail = _configuration["EmailSettings:SenderEmail"];
             if (string.IsNullOrWhiteSpace(senderEmail))
                 throw new InvalidOperationException("Thiếu cấu hình EmailSettings:SenderEmail");
 
-            var appPassword = _configuration["EmailSettings:AppPassword"];
             if (string.IsNullOrWhiteSpace(appPassword))
                 throw new InvalidOperationException("Thiếu cấu hình EmailSettings:AppPassword");
+
+            if (string.IsNullOrWhiteSpace(smtpServer))
+                smtpServer = "smtp.gmail.com";
 
             var email = new MimeMessage();
             email.From.Add(new MailboxAddress(senderName, senderEmail));
@@ -443,14 +469,8 @@ namespace GameBackend.Controllers
                     <p>Mã có hiệu lực trong {expireMinutes} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.</p>"
             };
 
+            // Đặt Timeout 10 giây tránh treo worker Kestrel/Nginx nếu SMTP bị chặn cổng 587
             using var smtp = new SmtpClient { Timeout = 10_000 };
-            var smtpServer = _configuration["EmailSettings:SmtpServer"];
-            if (string.IsNullOrWhiteSpace(smtpServer))
-                smtpServer = "smtp.gmail.com";
-
-            var smtpPortValue = _configuration["EmailSettings:SmtpPort"];
-            var smtpPort = int.TryParse(smtpPortValue, out var parsedPort) ? parsedPort : 587;
-
             await smtp.ConnectAsync(smtpServer, smtpPort, SecureSocketOptions.StartTls, ct);
             await smtp.AuthenticateAsync(senderEmail, appPassword, ct);
             await smtp.SendAsync(email, ct);

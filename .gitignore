@@ -116,3 +116,8 @@ BackendProject/**/*.db-shm
 BackendProject/**/*.db-wal
 BackendProject/**/appsettings.Development.json
 .idea/
+
+# Build & Publish outputs
+bin/
+obj/
+publish_vps/

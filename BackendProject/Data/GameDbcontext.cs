@@ -5,13 +5,17 @@ using MatchEntityBuilder = Microsoft.EntityFrameworkCore.Metadata.Builders.Entit
 
 namespace GameBackend.Data;
 
+/// <summary>
+/// DbContext quản lý dữ liệu gameplay (trận đấu, bảng xếp hạng mùa giải, kênh chat và tin nhắn).
+/// Dùng chung database PostgreSQL 'gameauthdb' (container fps-nakama-postgres, port 5433) với AppDbContext
+/// để tách biệt ranh giới nghiệp vụ Auth và GameHub nhưng vẫn dùng chung một kết nối vật lý.
+/// </summary>
 public class GameDbContext : DbContext
 {
     public GameDbContext(DbContextOptions<GameDbContext> options) : base(options)
     {
     }
 
-    // Giữ nguyên các DbSet hiện có của bạn (ví dụ Users)
     public DbSet<GameMatch> Matches => Set<GameMatch>();
     public DbSet<MatchParticipant> MatchParticipants => Set<MatchParticipant>();
     public DbSet<Season> Seasons => Set<Season>();
@@ -23,24 +27,27 @@ public class GameDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        // Bảng Matches: dùng gen_random_uuid() và NOW() chuẩn PostgreSQL 16 (thay thế NEWSEQUENTIALID/SYSUTCDATETIME của SQL Server)
         modelBuilder.Entity<GameMatch>((MatchEntityBuilder entity) =>
         {
             entity.HasKey(m => m.MatchId);
-            entity.Property(m => m.MatchId).HasDefaultValueSql("NEWSEQUENTIALID()");
+            entity.Property(m => m.MatchId).HasDefaultValueSql("gen_random_uuid()");
             entity.Property(m => m.ExternalMatchId).HasMaxLength(64);
             entity.Property(m => m.GameMode).HasMaxLength(32).IsRequired();
             entity.Property(m => m.MapName).HasMaxLength(64).IsRequired();
             entity.Property(m => m.Status).HasMaxLength(20).HasDefaultValue(MatchStatuses.Pending).IsRequired();
-            entity.Property(m => m.StartedAt).HasDefaultValueSql("SYSUTCDATETIME()");
-            entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("[ExternalMatchId] IS NOT NULL");
+            entity.Property(m => m.StartedAt).HasDefaultValueSql("NOW()");
+            // PostgreSQL yêu cầu dấu ngoặc kép "..." cho tên cột phân biệt hoa/thường trong partial index filter
+            entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("\"ExternalMatchId\" IS NOT NULL");
             entity.HasIndex(m => new { m.Status, m.StartedAt });
         });
 
+        // Bảng MatchParticipants: lưu chỉ số từng người chơi trong một trận đấu (Unique theo cặp MatchId + UserId)
         modelBuilder.Entity<MatchParticipant>(entity =>
         {
             entity.HasKey(p => p.MatchParticipantId);
             entity.Property(p => p.Team).HasMaxLength(16).HasDefaultValue("Solo").IsRequired();
-            entity.Property(p => p.JoinedAt).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(p => p.JoinedAt).HasDefaultValueSql("NOW()");
             entity.HasOne(p => p.Match)
                   .WithMany(m => m.Participants)
                   .HasForeignKey(p => p.MatchId)
@@ -49,20 +56,22 @@ public class GameDbContext : DbContext
             entity.HasIndex(p => p.UserId);
         });
 
+        // Bảng Seasons: định nghĩa các mùa giải xếp hạng
         modelBuilder.Entity<Season>(entity =>
         {
             entity.HasKey(s => s.SeasonId);
             entity.Property(s => s.Name).HasMaxLength(64).IsRequired();
-            entity.Property(s => s.StartAt).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(s => s.StartAt).HasDefaultValueSql("NOW()");
             entity.Property(s => s.IsActive).HasDefaultValue(true);
         });
 
+        // Bảng PlayerRatings: khóa chính tổng hợp (UserId, SeasonId, QueueType) và index giảm dần theo Rating để query top leaderboard
         modelBuilder.Entity<PlayerRating>(entity =>
         {
             entity.HasKey(r => new { r.UserId, r.SeasonId, r.QueueType });
             entity.Property(r => r.QueueType).HasMaxLength(32).IsRequired();
             entity.Property(r => r.Rating).HasDefaultValue(1000);
-            entity.Property(r => r.UpdatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(r => r.UpdatedAt).HasDefaultValueSql("NOW()");
             entity.HasOne(r => r.Season)
                   .WithMany(s => s.PlayerRatings)
                   .HasForeignKey(r => r.SeasonId)
@@ -71,21 +80,23 @@ public class GameDbContext : DbContext
                   .IsDescending(false, false, true);
         });
 
+        // Bảng ChatChannels: phân loại kênh chat (Global, Match, Team, Whisper...)
         modelBuilder.Entity<ChatChannel>(entity =>
         {
             entity.HasKey(c => c.ChannelId);
-            entity.Property(c => c.ChannelId).HasDefaultValueSql("NEWSEQUENTIALID()");
+            entity.Property(c => c.ChannelId).HasDefaultValueSql("gen_random_uuid()");
             entity.Property(c => c.ChannelType).HasMaxLength(20).IsRequired();
             entity.Property(c => c.ReferenceId).HasMaxLength(64);
-            entity.Property(c => c.CreatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(c => c.CreatedAt).HasDefaultValueSql("NOW()");
             entity.HasIndex(c => new { c.ChannelType, c.ReferenceId });
         });
 
+        // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt để lấy tin nhắn mới nhất
         modelBuilder.Entity<ChatMessage>(entity =>
         {
             entity.HasKey(msg => msg.MessageId);
             entity.Property(msg => msg.Content).HasMaxLength(1000).IsRequired();
-            entity.Property(msg => msg.CreatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(msg => msg.CreatedAt).HasDefaultValueSql("NOW()");
             entity.HasOne(msg => msg.Channel)
                   .WithMany(c => c.Messages)
                   .HasForeignKey(msg => msg.ChannelId)

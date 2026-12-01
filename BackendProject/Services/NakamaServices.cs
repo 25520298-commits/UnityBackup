@@ -1,5 +1,5 @@
-﻿using System.Net.Http.Headers;
-using System.Net.Http.Json;
+﻿using System.IdentityModel.Tokens.Jwt;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using GameBackend.Configuration;
@@ -8,6 +8,11 @@ using Microsoft.Extensions.Options;
 
 namespace GameBackend.Services;
 
+/// <summary>
+/// Service giao tiếp từ GameBackend sang Nakama HTTP API:
+/// 1) EnsureNakamaAccountAsync: xác thực / tạo tài khoản Nakama qua Custom ID (gb_{UserId}) bằng ServerKey.
+/// 2) SyncAccountStatusAsync: đẩy trạng thái IsActive/TokenVersion sang RPC sync_account_status bằng HttpKey.
+/// </summary>
 public sealed class NakamaService : INakamaService
 {
     public const string HttpClientName = "Nakama";
@@ -15,8 +20,6 @@ public sealed class NakamaService : INakamaService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly NakamaOptions _options;
     private readonly ILogger<NakamaService> _logger;
-
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public NakamaService(
         IHttpClientFactory httpClientFactory,
@@ -28,205 +31,151 @@ public sealed class NakamaService : INakamaService
         _logger = logger;
     }
 
-    public async Task<NakamaSessionResult?> EnsureNakamaAccountAsync(
-        User user,
-        CancellationToken cancellationToken = default)
+    public async Task<NakamaSessionResult?> EnsureNakamaAccountAsync(User user, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.ServerKey))
         {
-            _logger.LogWarning("Nakama BaseUrl hoặc ServerKey chưa được cấu hình. Bỏ qua liên kết Nakama cho UserId={UserId}.", user.Id);
+            _logger.LogWarning("Bỏ qua đồng bộ Nakama do thiếu Nakama:BaseUrl hoặc Nakama:ServerKey.");
             return null;
         }
-
-        // Dùng định danh cố định gắn với UserId 6 chữ số trên GameAuthDB
-        var customId = $"gb_{user.Id}";
-        var encodedUsername = Uri.EscapeDataString(user.Username);
-        var requestUri = $"/v2/account/authenticate/custom?create=true&username={encodedUsername}";
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
-        request.Headers.Authorization = CreateBasicServerAuthHeader(_options.ServerKey);
-        request.Content = JsonContent.Create(new
-        {
-            id = customId,
-            vars = new Dictionary<string, string>
-            {
-                ["game_backend_user_id"] = user.Id,
-                ["email"] = user.Email
-            }
-        });
 
         try
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
-            using var response = await client.SendAsync(request, cancellationToken);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"/v2/account/authenticate/custom?create=true&username={Uri.EscapeDataString(user.Username)}");
+
+            // Nakama REST API authenticate dùng Basic Auth với username = ServerKey và password rỗng
+            var basicCredentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_options.ServerKey}:"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicCredentials);
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                id = $"gb_{user.Id}",
+                vars = new Dictionary<string, string>
+                {
+                    ["game_backend_user_id"] = user.Id,
+                    ["token_version"] = user.TokenVersion.ToString()
+                }
+            });
+            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+
+            using var response = await client.SendAsync(request, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogError(
-                    "Nakama authenticate thất bại cho UserId={UserId}. Status={StatusCode}, Body={Body}",
-                    user.Id,
-                    (int)response.StatusCode,
-                    errorBody);
+                _logger.LogWarning("Nakama authenticate thất bại ({StatusCode}) cho User {UserId}: {Body}",
+                    (int)response.StatusCode, user.Id, body);
                 return null;
             }
 
-            var authData = await response.Content.ReadFromJsonAsync<NakamaAuthApiResponse>(JsonOptions, cancellationToken);
-            if (authData == null || string.IsNullOrWhiteSpace(authData.Token))
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+
+            var token = root.TryGetProperty("token", out var tokenProp) ? tokenProp.GetString() : null;
+            var refreshToken = root.TryGetProperty("refresh_token", out var refProp) ? refProp.GetString() : null;
+
+            if (string.IsNullOrWhiteSpace(token))
             {
-                _logger.LogError("Nakama trả về token rỗng cho UserId={UserId}.", user.Id);
+                _logger.LogWarning("Phản hồi Nakama thiếu token cho User {UserId}", user.Id);
                 return null;
             }
 
-            var nakamaUserId = ExtractUserIdFromNakamaJwt(authData.Token) ?? user.NakamaUserId;
-            if (!nakamaUserId.HasValue || nakamaUserId.Value == Guid.Empty)
+            // Trích xuất claim "uid" (UUID người dùng trên Nakama) từ token trả về
+            var nakamaUserId = ExtractUserIdFromNakamaJwt(token) ?? user.NakamaUserId?.ToString();
+            if (string.IsNullOrWhiteSpace(nakamaUserId))
             {
-                _logger.LogError("Không trích xuất được NakamaUserId (sub) từ Nakama JWT cho UserId={UserId}.", user.Id);
+                _logger.LogWarning("Không trích xuất được NakamaUserId từ token cho User {UserId}", user.Id);
                 return null;
             }
 
-            return new NakamaSessionResult
-            {
-                NakamaUserId = nakamaUserId.Value,
-                Token = authData.Token,
-                RefreshToken = authData.RefreshToken,
-                Created = authData.Created
-            };
+            return new NakamaSessionResult(nakamaUserId, token, refreshToken ?? string.Empty);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            _logger.LogError("Timeout khi gọi Nakama authenticate cho UserId={UserId}.", user.Id);
-            return null;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException)
-        {
-            _logger.LogError(ex, "Lỗi kết nối/parse JSON từ Nakama khi authenticate cho UserId={UserId}.", user.Id);
+            _logger.LogError(ex, "Lỗi kết nối/parse JSON từ Nakama khi đăng nhập User {UserId}", user.Id);
             return null;
         }
     }
 
     public async Task<bool> SyncAccountStatusAsync(
         string userId,
-        Guid? nakamaUserId,
+        string? nakamaUserId,
         bool isActive,
         int tokenVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(_options.HttpKey))
+        if (string.IsNullOrWhiteSpace(nakamaUserId))
         {
-            _logger.LogDebug("Chưa cấu hình Nakama:HttpKey, bỏ qua RPC sync_account_status cho UserId={UserId}.", userId);
+            _logger.LogInformation("User {UserId} chưa có NakamaUserId, bỏ qua RPC sync_account_status.", userId);
             return false;
         }
 
-        var result = await CallServerRpcAsync(
-            "sync_account_status",
-            new
-            {
-                userId,
-                nakamaUserId,
-                isActive,
-                tokenVersion,
-                updatedAtUtc = DateTime.UtcNow
-            },
-            cancellationToken);
+        var result = await CallRpcAsync("sync_account_status", new
+        {
+            userId,
+            nakamaUserId,
+            isActive,
+            tokenVersion,
+            syncedAtUtc = DateTime.UtcNow
+        }, ct);
 
         return result != null;
     }
 
-    public async Task<string?> CallServerRpcAsync(
-        string rpcId,
-        object payload,
-        CancellationToken cancellationToken = default)
+    public async Task<string?> CallRpcAsync(string rpcId, object payload, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.HttpKey))
         {
-            _logger.LogWarning("Thiếu Nakama BaseUrl hoặc HttpKey khi gọi RPC {RpcId}.", rpcId);
+            _logger.LogWarning("Thiếu BaseUrl hoặc HttpKey để gọi Nakama RPC {RpcId}.", rpcId);
             return null;
         }
-
-        var encodedRpcId = Uri.EscapeDataString(rpcId);
-        var encodedHttpKey = Uri.EscapeDataString(_options.HttpKey);
-        var requestUri = $"/v2/rpc/{encodedRpcId}?http_key={encodedHttpKey}&unwrap";
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, requestUri)
-        {
-            Content = JsonContent.Create(payload, options: JsonOptions)
-        };
 
         try
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
-            using var response = await client.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var url = $"/v2/rpc/{Uri.EscapeDataString(rpcId)}?http_key={Uri.EscapeDataString(_options.HttpKey)}";
+
+            // Nakama HTTP RPC nhận payload dạng JSON string bọc 2 lớp để Lua runtime decode_payload() đọc ổn định
+            var innerJson = JsonSerializer.Serialize(payload);
+            var wrappedJson = JsonSerializer.Serialize(innerJson);
+
+            using var content = new StringContent(wrappedJson, Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(url, content, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogError(
-                    "Nakama RPC {RpcId} thất bại. Status={StatusCode}, Body={Body}",
-                    rpcId,
-                    (int)response.StatusCode,
-                    body);
+                _logger.LogWarning("Gọi Nakama RPC {RpcId} thất bại ({StatusCode}): {Body}",
+                    rpcId, (int)response.StatusCode, body);
                 return null;
             }
 
             return body;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            _logger.LogError("Timeout khi gọi Nakama RPC {RpcId}.", rpcId);
-            return null;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException)
-        {
-            _logger.LogError(ex, "Lỗi khi gọi Nakama RPC {RpcId}.", rpcId);
+            _logger.LogError(ex, "Lỗi mạng/timeout khi gọi Nakama RPC {RpcId}.", rpcId);
             return null;
         }
     }
 
-    private static AuthenticationHeaderValue CreateBasicServerAuthHeader(string serverKey)
+    private static string? ExtractUserIdFromNakamaJwt(string jwt)
     {
-        var raw = Encoding.UTF8.GetBytes($"{serverKey}:");
-        return new AuthenticationHeaderValue("Basic", Convert.ToBase64String(raw));
-    }
-
-    private static Guid? ExtractUserIdFromNakamaJwt(string jwt)
-    {
-        var parts = jwt.Split('.');
-        if (parts.Length < 2)
-            return null;
-
         try
         {
-            var payloadBase64 = parts[1]
-                .Replace('-', '+')
-                .Replace('_', '/');
+            var handler = new JwtSecurityTokenHandler();
+            if (!handler.CanReadToken(jwt))
+                return null;
 
-            switch (payloadBase64.Length % 4)
-            {
-                case 2: payloadBase64 += "=="; break;
-                case 3: payloadBase64 += "="; break;
-            }
-
-            var bytes = Convert.FromBase64String(payloadBase64);
-            using var doc = JsonDocument.Parse(bytes);
-
-            if (doc.RootElement.TryGetProperty("uid", out var uidProp) &&
-                Guid.TryParse(uidProp.GetString(), out var uid))
-            {
-                return uid;
-            }
-
-            if (doc.RootElement.TryGetProperty("sub", out var subProp) &&
-                Guid.TryParse(subProp.GetString(), out var sub))
-            {
-                return sub;
-            }
+            var parsed = handler.ReadJwtToken(jwt);
+            return parsed.Claims.FirstOrDefault(c => c.Type == "uid")?.Value;
         }
         catch
         {
             return null;
         }
-
-        return null;
     }
 }

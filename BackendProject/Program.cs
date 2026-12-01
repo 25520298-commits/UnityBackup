@@ -9,32 +9,38 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Đọc chuỗi kết nối PostgreSQL (ưu tiên biến môi trường / user-secrets, sau đó đến appsettings*.json).
+// Lưu ý môi trường Docker local trên Windows: container fps-nakama-postgres map sang 127.0.0.1:5433
+// (tránh xung đột port 5432 trên host) và tắt TLS nội bộ bằng SSL Mode=Disable để tránh lỗi handshake stream.
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Thiếu ConnectionStrings:DefaultConnection");
 
-static void ConfigureSqlServer(SqlServerDbContextOptionsBuilder sql)
+// Cấu hình retry và timeout cho Npgsql 10 khi kết nối tới PostgreSQL 16 (gameauthdb).
+static void ConfigurePostgreSql(NpgsqlDbContextOptionsBuilder npgsql)
 {
-    sql.EnableRetryOnFailure(
+    npgsql.EnableRetryOnFailure(
         maxRetryCount: 5,
         maxRetryDelay: TimeSpan.FromSeconds(10),
-        errorNumbersToAdd: null);
-    sql.CommandTimeout(30);
+        errorCodesToAdd: null);
+    npgsql.CommandTimeout(30);
 }
 
-// 1. Cấu hình Azure SQL Server (GameAuthDB) cho cả Auth và GameHub với retry khi mạng thoáng qua lỗi
+// 1. Đăng ký 2 DbContext tách biệt nghiệp vụ nhưng dùng chung database PostgreSQL 'gameauthdb':
+//    - AppDbContext: bảng Users (Auth, PlayFabId, NakamaUserId, ResetToken)
+//    - GameDbContext: bảng Matches, MatchParticipants, Seasons, PlayerRatings, ChatChannels, ChatMessages
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(connectionString, ConfigureSqlServer));
+    options.UseNpgsql(connectionString, ConfigurePostgreSql));
 
 builder.Services.AddDbContext<GameDbContext>(options =>
-    options.UseSqlServer(connectionString, ConfigureSqlServer));
+    options.UseNpgsql(connectionString, ConfigurePostgreSql));
 
-// 2. Cấu hình xác thực JWT Bearer (fail-fast nếu thiếu cấu hình bắt buộc)
+// 2. Cấu hình xác thực JWT Bearer (kiểm tra fail-fast ngay lúc khởi động nếu thiếu Key/Issuer/Audience)
 var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Thiếu Jwt:Key");
 var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("Thiếu Jwt:Issuer");
 var jwtAudience = builder.Configuration["Jwt:Audience"] ?? throw new InvalidOperationException("Thiếu Jwt:Audience");
@@ -58,7 +64,28 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
-// 3. Cấu hình Rate Limiting chống Brute-force / Spam (tối đa 10 request/phút mỗi IP)
+// 3. Cấu hình CORS cho Swagger UI và Unity WebGL/Client gọi API ổn định
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("GameClientCors", policy =>
+    {
+        if (allowedOrigins is { Length: > 0 })
+        {
+            policy.WithOrigins(allowedOrigins)
+                  .AllowAnyHeader()
+                  .AllowAnyMethod();
+        }
+        else
+        {
+            policy.AllowAnyOrigin()
+                  .AllowAnyHeader()
+                  .AllowAnyMethod();
+        }
+    });
+});
+
+// 4. Cấu hình Rate Limiting chống Brute-force / Spam trên nhóm Auth (tối đa 10 request/phút mỗi IP)
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -73,6 +100,7 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
+// 5. Cấu hình tích hợp Nakama (HTTP API & Internal Sync) và PlayFab HTTP Client
 builder.Services.Configure<NakamaOptions>(
     builder.Configuration.GetSection(NakamaOptions.SectionName));
 
@@ -94,6 +122,7 @@ builder.Services.AddHttpClient("PlayFab", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
 });
+
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -101,7 +130,15 @@ builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
-// 4. Chỉ tin cậy Nginx Reverse Proxy trên loopback để lấy IP thật mà không bị giả mạo X-Forwarded-For
+// Cảnh báo sớm khi thiếu cấu hình đồng bộ Nakama để tránh lỗi ngầm khi vận hành
+var nakamaOpts = app.Services.GetRequiredService<IOptions<NakamaOptions>>().Value;
+var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
+if (string.IsNullOrWhiteSpace(nakamaOpts.InternalSyncKey) || string.IsNullOrWhiteSpace(nakamaOpts.HttpKey))
+{
+    startupLogger.LogWarning("Nakama:InternalSyncKey hoặc Nakama:HttpKey đang trống; các endpoint/RPC đồng bộ nội bộ sẽ bị từ chối.");
+}
+
+// 6. Chỉ tin cậy Nginx Reverse Proxy trên loopback để lấy IP thật mà không bị giả mạo X-Forwarded-For
 var forwardedOptions = new ForwardedHeadersOptions
 {
     ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
@@ -111,7 +148,7 @@ forwardedOptions.KnownProxies.Add(IPAddress.Loopback);
 forwardedOptions.KnownProxies.Add(IPAddress.IPv6Loopback);
 app.UseForwardedHeaders(forwardedOptions);
 
-// 5. Global Exception Handler tránh lộ stack trace hoặc trả 500 trống ở Production
+// 7. Global Exception Handler tránh lộ stack trace hoặc trả 500 trống ở Production
 app.UseExceptionHandler(errorApp =>
 {
     errorApp.Run(async context =>
@@ -132,16 +169,17 @@ app.UseExceptionHandler(errorApp =>
     });
 });
 
+// Cho phép bật Swagger khi ở Development hoặc cấu hình EnableSwagger=true
 var enableSwagger = app.Environment.IsDevelopment() ||
                     builder.Configuration.GetValue<bool>("EnableSwagger");
-
 if (enableSwagger)
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 
-// Đã bỏ app.UseHttpsRedirection() vì Nginx đảm nhận HTTPS (cổng 443) bên ngoài
+// Đã bỏ app.UseHttpsRedirection() vì Nginx đảm nhận TLS/HTTPS (cổng 443) bên ngoài
+app.UseCors("GameClientCors");
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
