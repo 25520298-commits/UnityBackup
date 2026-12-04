@@ -553,8 +553,32 @@ namespace GameBackend.Controllers
         // ==================== HÀM PHỤ TRỢ: LẤY IP CLIENT, REFRESH TOKEN, SINH ID, JWT & EMAIL ====================
         private string GetClientIpAddress()
         {
-            // Chỉ lấy từ RemoteIpAddress (đã được UseForwardedHeaders xử lý từ KnownProxies đáng tin cậy)
-            // Tránh đọc thô header CF-Connecting-IP/X-Forwarded-For dễ bị client giả mạo
+            if (Request.Headers.TryGetValue("CF-Connecting-IP", out var cfIp))
+            {
+                var rawCf = cfIp.ToString().Trim();
+                if (!string.IsNullOrWhiteSpace(rawCf) && System.Net.IPAddress.TryParse(rawCf, out var parsedCf))
+                {
+                    if (parsedCf.IsIPv4MappedToIPv6)
+                        parsedCf = parsedCf.MapToIPv4();
+                    var cfStr = parsedCf.ToString();
+                    return cfStr.Length > 45 ? cfStr[..45] : cfStr;
+                }
+            }
+
+            if (Request.Headers.TryGetValue("X-Forwarded-For", out var xff))
+            {
+                var first = xff.ToString()
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(first) && System.Net.IPAddress.TryParse(first, out var parsedXff))
+                {
+                    if (parsedXff.IsIPv4MappedToIPv6)
+                        parsedXff = parsedXff.MapToIPv4();
+                    var xffStr = parsedXff.ToString();
+                    return xffStr.Length > 45 ? xffStr[..45] : xffStr;
+                }
+            }
+
             var remoteIp = HttpContext.Connection.RemoteIpAddress;
             if (remoteIp == null)
                 return "unknown";

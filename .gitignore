@@ -114,10 +114,18 @@ BackendProject/**/obj/
 BackendProject/**/*.db
 BackendProject/**/*.db-shm
 BackendProject/**/*.db-wal
+BackendProject/**/publish*/
+BackendProject/**/appsettings.json
 BackendProject/**/appsettings.Development.json
+BackendProject/**/appsettings.Production.json
+!BackendProject/**/appsettings.Example.json
 .idea/
 
 # Build & Publish outputs
 bin/
 obj/
+publish/
+publishcd/
 publish_vps/
+*.zip
+meow@*
