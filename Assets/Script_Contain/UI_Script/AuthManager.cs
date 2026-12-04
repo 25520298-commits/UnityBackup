@@ -9,14 +9,18 @@ public class AuthManager : MonoBehaviour
     public static AuthManager Instance { get; private set; }
 
     public bool IsLoggedIn { get; private set; } = false;
+    public string JwtToken { get; private set; }
+    public string RefreshToken { get; private set; }
+    public string UserId { get; private set; }
+    public string NakamaUserId { get; private set; }
+    public string NakamaToken { get; private set; }
+    public string NakamaRefreshToken { get; private set; }
     public string PlayFabId { get; private set; }
     public string PlayerDisplayName { get; private set; }
 
     [Header("Backend Settings")]
-    [Tooltip("Địa chỉ IP/URL của Backend (VD: http://IP_AZURE/api/Auth hoặc https://fpsgamebackend.duckdns.org/api/Auth)")]
-    public string backendUrl = "https://fpsgamebackend.duckdns.org/api/Auth";
-
-    private string jwtToken;
+    [Tooltip("Địa chỉ IP/URL của Backend (VD: http://localhost:5259/api/Auth hoặc https://fpsgamebackend.duckdns.org/api/Auth)")]
+    public string backendUrl = "http://localhost:5259/api/Auth";
 
     void Awake()
     {
@@ -61,13 +65,27 @@ public class AuthManager : MonoBehaviour
             }
 
             var response = JsonUtility.FromJson<LoginResponseDTO>(responseText);
-            jwtToken = response.token;
+            if (response == null || string.IsNullOrEmpty(response.token))
+            {
+                onError?.Invoke("Phản hồi đăng nhập từ server không hợp lệ!");
+                yield break;
+            }
+
+            JwtToken = response.token;
+            RefreshToken = response.refreshToken;
+            UserId = response.userId;
             PlayerDisplayName = response.username;
+            NakamaUserId = response.nakamaUserId;
+            NakamaToken = response.nakamaToken;
+            NakamaRefreshToken = response.nakamaRefreshToken;
             PlayFabId = response.playFabId;
 
-            PlayFabSettings.staticPlayer.ClientSessionTicket = response.sessionTicket;
-            PlayFabSettings.staticPlayer.PlayFabId = response.playFabId;
-            PlayFabSettings.staticPlayer.EntityToken = response.entityToken;
+            if (!string.IsNullOrEmpty(response.sessionTicket))
+                PlayFabSettings.staticPlayer.ClientSessionTicket = response.sessionTicket;
+            if (!string.IsNullOrEmpty(response.playFabId))
+                PlayFabSettings.staticPlayer.PlayFabId = response.playFabId;
+            if (!string.IsNullOrEmpty(response.entityToken))
+                PlayFabSettings.staticPlayer.EntityToken = response.entityToken;
 
             IsLoggedIn = true;
             onSuccess?.Invoke();
@@ -213,7 +231,7 @@ public class AuthManager : MonoBehaviour
     // ==================== 5. ĐỔI MẬT KHẨU KHI ĐÃ ĐĂNG NHẬP (YÊU CẦU JWT) ====================
     public void ChangePassword(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
     {
-        if (string.IsNullOrEmpty(jwtToken))
+        if (string.IsNullOrEmpty(JwtToken))
         {
             onError?.Invoke("Bạn chưa đăng nhập!");
             return;
@@ -232,7 +250,7 @@ public class AuthManager : MonoBehaviour
             req.uploadHandler = new UploadHandlerRaw(body);
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");
-            req.SetRequestHeader("Authorization", $"Bearer {jwtToken}");
+            req.SetRequestHeader("Authorization", $"Bearer {JwtToken}");
 
             yield return req.SendWebRequest();
 
@@ -255,9 +273,19 @@ public class AuthManager : MonoBehaviour
     public void Logout()
     {
         IsLoggedIn = false;
+        JwtToken = null;
+        RefreshToken = null;
+        UserId = null;
+        NakamaUserId = null;
+        NakamaToken = null;
+        NakamaRefreshToken = null;
         PlayFabId = null;
         PlayerDisplayName = null;
-        jwtToken = null;
+
+        if (NakamaManager.Instance != null)
+        {
+            _ = NakamaManager.Instance.DisconnectAsync();
+        }
 
         PlayFabSettings.staticPlayer.ClientSessionTicket = null;
         PlayFabSettings.staticPlayer.EntityToken = null;
@@ -287,7 +315,20 @@ public class AuthManager : MonoBehaviour
 
     // ==================== CÁC LỚP DTO ====================
     [System.Serializable] private class LoginRequestDTO { public string Email; public string Password; }
-    [System.Serializable] private class LoginResponseDTO { public string token; public string username; public string playFabId; public string sessionTicket; public string entityToken; }
+    [System.Serializable]
+    private class LoginResponseDTO
+    {
+        public string token;
+        public string refreshToken;
+        public string userId;
+        public string username;
+        public string nakamaUserId;
+        public string nakamaToken;
+        public string nakamaRefreshToken;
+        public string playFabId;
+        public string sessionTicket;
+        public string entityToken;
+    }
     [System.Serializable] private class RegisterRequestDTO { public string Email; public string Password; public string Username; }
     [System.Serializable] private class ForgotPasswordRequestDTO { public string Email; }
     [System.Serializable] private class ResetPasswordRequestDTO { public string Email; public string Token; public string NewPassword; }

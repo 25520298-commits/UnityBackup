@@ -1,0 +1,3692 @@
+﻿
+
+================ origin/feature/nakama-backend ================
+
+--- FILE: NakamaBackend/docker-compose.yml ---
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: fps_nakama_postgres
+    environment:
+      ASPNET_JWT_SECRET: "DayLaMotCaiKeyCucKyDaiVaBaoMatChoDoAnMonHoc1234#!@#"
+      POSTGRES_DB: nakama
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: localpassword123
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nakama"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  nakama:
+    image: heroiclabs/nakama:3.24.2
+    container_name: fps_nakama_server
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint:
+      - "/bin/sh"
+      - "-ecx"
+      - >
+        /nakama/nakama migrate up --database.address postgres:localpassword123@postgres:5432/nakama &&
+        exec /nakama/nakama --name fps-nakama-1 --database.address postgres:localpassword123@postgres:5432/nakama --runtime.path /nakama/data/modules --socket.server_key defaultkey
+    volumes:
+      - ./build:/nakama/data/modules
+    ports:
+      - "7350:7350"
+      - "7351:7351"
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+
+--- FILE: NakamaBackend/src/auth_hook.ts ---
+const ASPNET_JWT_SECRET = "DayLaMotCaiKeyCucKyDaiVaBaoMatChoDoAnMonHoc1234#!@#";
+
+function beforeAuthCustom(
+    ctx: nkruntime.Context,
+    logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    data: nkruntime.AuthenticateCustomRequest
+): nkruntime.AuthenticateCustomRequest {
+    const token = data.account?.id?.trim();
+    if (!data.account || !token) {
+        logger.error("[AuthHook] Thieu JWT Token xac thuc!");
+        throw new Error("Thiếu JWT Token xác thực!");
+    }
+
+    const parts = token.split(".");
+    if (parts.length !== 3) {
+        logger.error("[AuthHook] Dinh dang JWT Token khong hop le!");
+        throw new Error("Định dạng JWT Token không hợp lệ!");
+    }
+
+    const [headerB64, payloadB64, signatureB64Url] = parts;
+    const signingInput = `${headerB64}.${payloadB64}`;
+
+    const expectedHex = computeHmacSha256Hex(nk, signingInput, ASPNET_JWT_SECRET);
+
+    const sigStdBase64 = base64UrlToStandard(signatureB64Url);
+    const actualBuffer = nk.base64Decode(sigStdBase64);
+    const actualHex = arrayBufferToHex(actualBuffer);
+
+    if (expectedHex !== actualHex) {
+        logger.error(
+            `[AuthHook] Sai chu ky JWT! SecretLen=${ASPNET_JWT_SECRET.length} | Expected=${expectedHex} | Actual=${actualHex}`
+        );
+        throw new Error("Token giả mạo hoặc sai Secret Key!");
+    }
+
+    const payloadJson = nk.binaryToString(nk.base64Decode(base64UrlToStandard(payloadB64)));
+    const payload = JSON.parse(payloadJson);
+
+    const nowInSeconds = Math.floor(Date.now() / 1000);
+    if (payload.exp && payload.exp < nowInSeconds) {
+        logger.error("[AuthHook] JWT Token da het han!");
+        throw new Error("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại!");
+    }
+
+    const externalUserId =
+        payload.nameid ||
+        payload.sub ||
+        payload.id ||
+        payload["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier"];
+
+    if (!externalUserId) {
+        logger.error("[AuthHook] Khong tim thay UserId trong JWT Payload: " + payloadJson);
+        throw new Error("JWT không chứa thông tin định danh người dùng!");
+    }
+
+    let customId = String(externalUserId).trim();
+    if (customId.length < 6) {
+        customId = "aspnet_" + customId;
+    }
+
+    const rawName =
+        payload.unique_name ||
+        payload.email ||
+        payload["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name"] ||
+        payload["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress"];
+
+    data.account.id = customId;
+    if (rawName) {
+        data.username = String(rawName).split("@")[0];
+    }
+
+    logger.info(`[AuthHook] Xac thuc JWT thanh cong -> CustomId: ${data.account.id}`);
+    return data;
+}
+
+function computeHmacSha256Hex(nk: nkruntime.Nakama, message: string, secret: string): string {
+    const raw: unknown = nk.hmacSha256Hash(message, secret);
+    if (typeof raw === "string") {
+        return raw.trim().toLowerCase();
+    }
+    if (raw instanceof ArrayBuffer) {
+        return arrayBufferToHex(raw);
+    }
+    if (ArrayBuffer.isView(raw)) {
+        const view = raw as ArrayBufferView;
+        const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+        return bytesToHex(bytes);
+    }
+    return String(raw).trim().toLowerCase();
+}
+
+function base64UrlToStandard(input: string): string {
+    let b64 = input.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4;
+    if (pad === 2) b64 += "==";
+    else if (pad === 3) b64 += "=";
+    return b64;
+}
+
+function arrayBufferToHex(buffer: ArrayBuffer): string {
+    return bytesToHex(new Uint8Array(buffer));
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) {
+        const h = bytes[i].toString(16);
+        hex += h.length === 1 ? "0" + h : h;
+    }
+    return hex.toLowerCase();
+}
+
+--- FILE: NakamaBackend/src/game_rpc.ts ---
+interface PlayerLoadout {
+    primaryWeapon: string;
+    secondaryWeapon: string;
+    unlockedWeapons: string[];
+}
+
+function rpcGetLoadout(
+    ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    _payload: string
+): string {
+    if (!ctx.userId) throw new Error("Chưa xác thực người dùng!");
+
+    const records = nk.storageRead([
+        { collection: "player_data", key: "loadout", userId: ctx.userId }
+    ]);
+
+    if (records.length > 0) {
+        return JSON.stringify(records[0].value);
+    }
+
+    const defaultLoadout: PlayerLoadout = {
+        primaryWeapon: "AK47",
+        secondaryWeapon: "Glock17",
+        unlockedWeapons: ["AK47", "M4A1", "Glock17"]
+    };
+
+    nk.storageWrite([
+        {
+            collection: "player_data",
+            key: "loadout",
+            userId: ctx.userId,
+            value: defaultLoadout,
+            permissionRead: 1,
+            permissionWrite: 0
+        }
+    ]);
+
+    return JSON.stringify(defaultLoadout);
+}
+
+function rpcFindOrCreateMatch(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    _payload: string
+): string {
+    const matches = nk.matchList(10, true, "", null, 15, "");
+    if (matches.length > 0) {
+        return JSON.stringify({ matchId: matches[0].matchId });
+    }
+
+    const newMatchId = nk.matchCreate("fps_deathmatch", {});
+    return JSON.stringify({ matchId: newMatchId });
+}
+
+--- FILE: NakamaBackend/src/main.ts ---
+function InitModule(
+    _ctx: nkruntime.Context,
+    logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    initializer: nkruntime.Initializer
+): void {
+    initializer.registerBeforeAuthenticateCustom(beforeAuthCustom);
+    initializer.registerRpc("get_loadout", rpcGetLoadout);
+    initializer.registerRpc("find_or_create_match", rpcFindOrCreateMatch);
+    initializer.registerMatch("fps_deathmatch", {
+        matchInit,
+        matchJoinAttempt,
+        matchJoin,
+        matchLeave,
+        matchLoop,
+        matchTerminate,
+        matchSignal
+    });
+
+    logger.info("=== FPS Custom Backend Runtime Loaded Successfully ===");
+}
+
+--- FILE: NakamaBackend/src/match_handler.ts ---
+interface FpsPlayerState {
+    userId: string;
+    username: string;
+    hp: number;
+    kills: number;
+    deaths: number;
+}
+
+interface FpsMatchState {
+    players: { [userId: string]: FpsPlayerState };
+    emptyTicks: number;
+}
+
+const enum FpsOpCode {
+    PLAYER_MOVE = 1,
+    PLAYER_SHOOT = 2,
+    PLAYER_HIT = 3,
+    STATE_SYNC = 4
+}
+
+function matchInit(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    _params: { [key: string]: string }
+): { state: FpsMatchState; tickRate: number; label: string } {
+    return {
+        state: { players: {}, emptyTicks: 0 },
+        tickRate: 20,
+        label: JSON.stringify({ mode: "deathmatch", maxPlayers: 16 })
+    };
+}
+
+function matchJoinAttempt(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    _dispatcher: nkruntime.MatchDispatcher,
+    _tick: number,
+    state: FpsMatchState,
+    _presence: nkruntime.Presence,
+    _metadata: { [key: string]: any }
+): { state: FpsMatchState; accept: boolean; rejectMessage?: string } | null {
+    if (Object.keys(state.players).length >= 16) {
+        return { state, accept: false, rejectMessage: "Phòng đã đầy 16/16 người chơi!" };
+    }
+    return { state, accept: true };
+}
+
+function matchJoin(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    dispatcher: nkruntime.MatchDispatcher,
+    _tick: number,
+    state: FpsMatchState,
+    presences: nkruntime.Presence[]
+): { state: FpsMatchState } | null {
+    for (const p of presences) {
+        state.players[p.userId] = {
+            userId: p.userId,
+            username: p.username,
+            hp: 100,
+            kills: 0,
+            deaths: 0
+        };
+    }
+    dispatcher.broadcastMessage(FpsOpCode.STATE_SYNC, JSON.stringify(state.players));
+    return { state };
+}
+
+function matchLeave(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    dispatcher: nkruntime.MatchDispatcher,
+    _tick: number,
+    state: FpsMatchState,
+    presences: nkruntime.Presence[]
+): { state: FpsMatchState } | null {
+    for (const p of presences) {
+        delete state.players[p.userId];
+    }
+    dispatcher.broadcastMessage(FpsOpCode.STATE_SYNC, JSON.stringify(state.players));
+    return { state };
+}
+
+function matchLoop(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    dispatcher: nkruntime.MatchDispatcher,
+    _tick: number,
+    state: FpsMatchState,
+    messages: nkruntime.MatchMessage[]
+): { state: FpsMatchState } | null {
+    if (Object.keys(state.players).length === 0) {
+        state.emptyTicks++;
+        if (state.emptyTicks > 600) return null;
+        return { state };
+    }
+    state.emptyTicks = 0;
+
+    for (const msg of messages) {
+        if (msg.opCode === FpsOpCode.PLAYER_MOVE || msg.opCode === FpsOpCode.PLAYER_SHOOT) {
+            dispatcher.broadcastMessage(msg.opCode, msg.data, null, msg.sender);
+        } else if (msg.opCode === FpsOpCode.PLAYER_HIT) {
+            const data = JSON.parse(nk.binaryToString(msg.data));
+            const target = state.players[data.targetUserId];
+            if (target && target.hp > 0) {
+                target.hp -= data.isHeadshot ? 100 : 25;
+                if (target.hp <= 0) {
+                    target.hp = 100;
+                    target.deaths += 1;
+                    if (state.players[msg.sender.userId]) {
+                        state.players[msg.sender.userId].kills += 1;
+                    }
+                }
+                dispatcher.broadcastMessage(FpsOpCode.STATE_SYNC, JSON.stringify(state.players));
+            }
+        }
+    }
+
+    return { state };
+}
+
+function matchTerminate(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    _dispatcher: nkruntime.MatchDispatcher,
+    _tick: number,
+    state: FpsMatchState,
+    _graceSeconds: number
+): { state: FpsMatchState } | null {
+    return { state };
+}
+
+function matchSignal(
+    _ctx: nkruntime.Context,
+    _logger: nkruntime.Logger,
+    _nk: nkruntime.Nakama,
+    _dispatcher: nkruntime.MatchDispatcher,
+    _tick: number,
+    state: FpsMatchState,
+    data: string
+): { state: FpsMatchState; data?: string } | null {
+    return { state, data };
+}
+
+================ 2fab6c7 ================
+
+--- FILE: Assets/Script_Contain/ManakaManager.cs ---
+using System;
+using System.Collections.Concurrent;
+using System.Text;
+using System.Threading.Tasks;
+using Nakama;
+using UnityEngine;
+
+public class NakamaManager : MonoBehaviour
+{
+    public static NakamaManager Instance { get; private set; }
+
+    [Header("--- CẤU HÌNH NAKAMA SERVER ---")]
+    public string scheme = "http";
+    public string host = "127.0.0.1"; // Đổi thành "fpsgamebackend.duckdns.org" khi deploy
+    public int port = 7350;
+    public string serverKey = "defaultkey";
+
+    public IClient Client { get; private set; }
+    public ISession Session { get; private set; }
+    public ISocket Socket { get; private set; }
+    public IMatch CurrentMatch { get; private set; }
+
+    private readonly ConcurrentQueue<Action> _mainThreadQueue = new ConcurrentQueue<Action>();
+
+    public event Action<long, string, string> OnMatchStateReceived;
+
+    private void Awake()
+    {
+        if (Instance != null && Instance != this)
+        {
+            Destroy(gameObject);
+            return;
+        }
+        Instance = this;
+        DontDestroyOnLoad(gameObject);
+
+        Client = new Client(scheme, host, port, serverKey, UnityWebRequestAdapter.Instance);
+        Client.GlobalRetryConfiguration = new RetryConfiguration(baseDelayMs: 300, maxRetries: 5, delegate { });
+    }
+
+    private void Update()
+    {
+        while (_mainThreadQueue.TryDequeue(out var action))
+        {
+            action?.Invoke();
+        }
+    }
+
+    private async void OnApplicationQuit()
+    {
+        if (Socket != null)
+        {
+            await Socket.CloseAsync();
+        }
+    }
+
+    // 1. Gọi ngay sau khi đăng nhập thành công qua ASP.NET Core và lấy được JWT
+    public async Task<bool> ConnectWithAspNetJwtAsync(string aspNetJwtToken)
+    {
+        aspNetJwtToken = aspNetJwtToken?.Trim();
+        if (string.IsNullOrEmpty(aspNetJwtToken))
+        {
+            Debug.LogError("[Nakama] JwtToken truyền vào bị rỗng!");
+            return false;
+        }
+        
+        try
+        {
+            Debug.Log($"[Nakama] Gửi JWT (len={aspNetJwtToken.Length}): {aspNetJwtToken.Substring(0, 20)}...");
+            Session = await Client.AuthenticateCustomAsync(aspNetJwtToken);
+            Debug.Log($"[Nakama] Xác thực thành công! UserId: {Session.UserId} | Username: {Session.Username}");
+
+            Socket = Client.NewSocket();
+            Socket.ReceivedMatchState += HandleReceivedMatchState;
+            await Socket.ConnectAsync(Session, true);
+
+            return true;
+        }
+        catch (ApiResponseException apiEx)
+        {
+            Debug.LogError($"[Nakama] Lỗi API ({apiEx.StatusCode}): {apiEx.Message} | Raw: {apiEx}");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            string inner = ex.InnerException != null ? $" | Chi tiết: {ex.InnerException.Message}" : "";
+            Debug.LogError($"[Nakama] Lỗi xác thực hoặc mở Socket: {ex.Message}{inner}");
+            return false;
+        }
+    }
+
+    // 2. Gọi RPC lấy danh sách súng từ PostgreSQL Storage
+    public async Task<string> GetPlayerLoadoutJsonAsync()
+    {
+        IApiRpc response = await Client.RpcAsync(Session, "get_loadout");
+        Debug.Log($"[Nakama] Loadout: {response.Payload}");
+        return response.Payload;
+    }
+
+    // 3. Gọi RPC tìm phòng trống hoặc tạo phòng mới rồi tham gia trận đấu
+    public async Task<bool> FindAndJoinMatchAsync()
+    {
+        try
+        {
+            IApiRpc rpcRes = await Client.RpcAsync(Session, "find_or_create_match");
+            var matchData = JsonUtility.FromJson<MatchIdResponse>(rpcRes.Payload);
+
+            CurrentMatch = await Socket.JoinMatchAsync(matchData.matchId);
+            Debug.Log($"[Nakama] Đã vào phòng đấu: {CurrentMatch.Id}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[Nakama] Không thể vào phòng: {ex.Message}");
+            return false;
+        }
+    }
+
+    // 4. Gửi trạng thái di chuyển (OpCode 1), bắn (OpCode 2) hoặc trúng đạn (OpCode 3)
+    public async Task SendMatchDataAsync(long opCode, string jsonPayload)
+    {
+        if (Socket == null || CurrentMatch == null) return;
+        await Socket.SendMatchStateAsync(CurrentMatch.Id, opCode, jsonPayload);
+    }
+
+    private void HandleReceivedMatchState(IMatchState state)
+    {
+        string json = Encoding.UTF8.GetString(state.State);
+        string senderId = state.UserPresence?.UserId ?? string.Empty;
+        long opCode = state.OpCode;
+
+        _mainThreadQueue.Enqueue(() =>
+        {
+            OnMatchStateReceived?.Invoke(opCode, senderId, json);
+        });
+    }
+
+    [Serializable]
+    private class MatchIdResponse
+    {
+        public string matchId;
+    }
+}
+
+--- FILE: Assets/Script_Contain/UI_Script/AuthManager.cs ---
+using UnityEngine;
+using UnityEngine.Networking;
+using System.Collections;
+using System.Text;
+using PlayFab;
+
+public class AuthManager : MonoBehaviour
+{
+    public static AuthManager Instance { get; private set; }
+
+    public bool IsLoggedIn { get; private set; } = false;
+    public string PlayFabId { get; private set; }
+    public string PlayerDisplayName { get; private set; }
+    public string JwtToken { get; private set; }
+
+    [Header("Backend Settings")]
+    [Tooltip("Địa chỉ IP/URL của Backend (VD: http://localhost:5259/api/Auth hoặc https://fpsgamebackend.duckdns.org/api/Auth)")]
+    public string backendUrl = "http://localhost:5259/api/Auth";
+
+    void Awake()
+    {
+        if (Instance != null && Instance != this) { Destroy(gameObject); return; }
+        Instance = this;
+        DontDestroyOnLoad(gameObject);
+    }
+
+    public void Login(string email, string password, System.Action<string> onError, System.Action onSuccess)
+    {
+        StartCoroutine(LoginRoutine(email, password, onError, onSuccess));
+    }
+
+    IEnumerator LoginRoutine(string email, string password, System.Action<string> onError, System.Action onSuccess)
+    {
+        var loginData = new LoginRequestDTO { Email = email.Trim(), Password = password };
+        string json = JsonUtility.ToJson(loginData);
+        string endpoint = $"{backendUrl.TrimEnd('/')}/login";
+
+        using (UnityWebRequest req = new UnityWebRequest(endpoint, "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    yield break;
+                }
+
+                var errObj = TryParseServerMessage(responseText);
+                onError?.Invoke(!string.IsNullOrEmpty(errObj?.message) ? errObj.message : "Sai tài khoản hoặc mật khẩu!");
+                yield break;
+            }
+
+            var response = JsonUtility.FromJson<LoginResponseDTO>(responseText);
+            JwtToken = response?.token?.Trim();
+
+            if (string.IsNullOrEmpty(JwtToken))
+            {
+                onError?.Invoke("Server đăng nhập không trả về JWT Token hợp lệ!");
+                yield break;
+            }
+
+            PlayerDisplayName = response.username;
+            PlayFabId = response.playFabId;
+
+            PlayFabSettings.staticPlayer.ClientSessionTicket = response.sessionTicket;
+            PlayFabSettings.staticPlayer.PlayFabId = response.playFabId;
+            PlayFabSettings.staticPlayer.EntityToken = response.entityToken;
+
+            IsLoggedIn = true;
+            onSuccess?.Invoke();
+        }
+    }
+
+    public void Register(string email, string password, string username, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        StartCoroutine(RegisterRoutine(email, password, username, onSuccess, onError));
+    }
+
+    IEnumerator RegisterRoutine(string email, string password, string username, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var registerData = new RegisterRequestDTO { Email = email.Trim(), Password = password, Username = username.Trim() };
+        string json = JsonUtility.ToJson(registerData);
+        string endpoint = $"{backendUrl.TrimEnd('/')}/register";
+
+        using (UnityWebRequest req = new UnityWebRequest(endpoint, "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                onSuccess?.Invoke(parsed?.message ?? "Tạo tài khoản thành công!");
+            }
+            else
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    yield break;
+                }
+
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    public void ForgotPassword(string email, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        StartCoroutine(ForgotRoutine(email, onSuccess, onError));
+    }
+
+    IEnumerator ForgotRoutine(string email, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var forgotData = new ForgotPasswordRequestDTO { Email = email.Trim() };
+        string json = JsonUtility.ToJson(forgotData);
+        string endpoint = $"{backendUrl.TrimEnd('/')}/forgot-password";
+
+        using (UnityWebRequest req = new UnityWebRequest(endpoint, "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                if (!string.IsNullOrEmpty(parsed?.devToken))
+                    Debug.Log($"<color=yellow>[DEV] Mã khôi phục của bạn là: {parsed.devToken}</color>");
+
+                onSuccess?.Invoke(parsed?.message ?? "Mã khôi phục đã được gửi vào email!");
+            }
+            else
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn gửi yêu cầu quá nhanh, vui lòng đợi 1 phút!");
+                    yield break;
+                }
+
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    public void ResetPassword(string token, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        StartCoroutine(ResetPasswordRoutine(token, newPassword, onSuccess, onError));
+    }
+
+    IEnumerator ResetPasswordRoutine(string token, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var resetData = new ResetPasswordRequestDTO { Token = token.Trim(), NewPassword = newPassword };
+        string json = JsonUtility.ToJson(resetData);
+        string endpoint = $"{backendUrl.TrimEnd('/')}/reset-password";
+
+        using (UnityWebRequest req = new UnityWebRequest(endpoint, "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                onSuccess?.Invoke(parsed?.message ?? "Đặt lại mật khẩu thành công!");
+            }
+            else
+            {
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    public void ChangePassword(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        if (string.IsNullOrEmpty(JwtToken))
+        {
+            onError?.Invoke("Bạn chưa đăng nhập!");
+            return;
+        }
+        StartCoroutine(ChangePasswordRoutine(oldPassword, newPassword, onSuccess, onError));
+    }
+
+    IEnumerator ChangePasswordRoutine(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var changeData = new ChangePasswordRequestDTO { OldPassword = oldPassword, NewPassword = newPassword };
+        string json = JsonUtility.ToJson(changeData);
+        string endpoint = $"{backendUrl.TrimEnd('/')}/change-password";
+
+        using (UnityWebRequest req = new UnityWebRequest(endpoint, "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+            req.SetRequestHeader("Authorization", $"Bearer {JwtToken}");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                onSuccess?.Invoke(parsed?.message ?? "Đổi mật khẩu thành công!");
+            }
+            else
+            {
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    public void Logout()
+    {
+        IsLoggedIn = false;
+        PlayFabId = null;
+        PlayerDisplayName = null;
+        JwtToken = null;
+
+        PlayFabSettings.staticPlayer.ClientSessionTicket = null;
+        PlayFabSettings.staticPlayer.EntityToken = null;
+        PlayFabSettings.staticPlayer.PlayFabId = null;
+        PlayFabClientAPI.ForgetAllCredentials();
+
+        PlayerPrefs.DeleteKey("PlayFabSessionTicket");
+        PlayerPrefs.DeleteKey("PlayFabId");
+        PlayerPrefs.Save();
+
+        Debug.Log("<color=green>Đã đăng xuất!</color>");
+    }
+
+    private ServerMessageDTO TryParseServerMessage(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonUtility.FromJson<ServerMessageDTO>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    [System.Serializable] private class LoginRequestDTO { public string Email; public string Password; }
+    [System.Serializable] private class LoginResponseDTO { public string token; public string username; public string playFabId; public string sessionTicket; public string entityToken; }
+    [System.Serializable] private class RegisterRequestDTO { public string Email; public string Password; public string Username; }
+    [System.Serializable] private class ForgotPasswordRequestDTO { public string Email; }
+    [System.Serializable] private class ResetPasswordRequestDTO { public string Token; public string NewPassword; }
+    [System.Serializable] private class ChangePasswordRequestDTO { public string OldPassword; public string NewPassword; }
+    [System.Serializable] private class ServerMessageDTO { public string message; public string devToken; }
+}
+
+--- FILE: Assets/Script_Contain/UI_Script/LoginUi.cs ---
+using UnityEngine;
+using UnityEngine.UI;
+using TMPro;
+using UnityEngine.SceneManagement;
+
+public class LoginUI : MonoBehaviour
+{
+    [Header("--- LOGIN FORM ---")]
+    public TMP_InputField loginEmailInput;
+    public TMP_InputField loginPasswordInput;
+    public GameObject loginFormGroup;
+
+    [Header("--- REGISTER FORM ---")]
+    public TMP_InputField registerEmailInput;
+    public TMP_InputField registerUsernameInput;
+    public TMP_InputField registerPasswordInput;
+    public GameObject registerFormGroup;
+
+    [Header("--- FORGOT PASSWORD FORM ---")]
+    public GameObject forgotPasswordGroup;
+    public TMP_InputField forgotPasswordEmailInput;
+    [Tooltip("Nút Khôi phục / Gửi mã ở form Quên mật khẩu")]
+    public Button sendForgotCodeButton;
+    [Tooltip("Nút Quay lại màn hình Đăng nhập")]
+    public Button forgotBackButton;
+
+    [Header("--- RESET PASSWORD FORM ---")]
+    public GameObject resetPasswordGroup;
+    public TMP_InputField resetTokenInput;
+    public TMP_InputField resetNewPasswordInput;
+    public TMP_InputField resetConfirmPasswordInput;
+    [Tooltip("Nút Xác nhận khôi phục / đặt lại mật khẩu")]
+    public Button confirmResetButton;
+    [Tooltip("Nút Quay lại màn hình Đăng nhập")]
+    public Button resetBackButton;
+
+    [Header("--- SHARED ---")]
+    public TextMeshProUGUI errorText;
+
+    [Header("--- MESSAGE BOX (POPUP) ---")]
+    public GameObject messageBoxPanel;
+    public TextMeshProUGUI messageBoxText;
+
+    private int localLoginFailCount = 0;
+    private bool isLoggingIn = false;
+
+    void Start()
+    {
+        SetPanelVisibility(loginFormGroup, true);
+        SetPanelVisibility(registerFormGroup, false);
+        SetPanelVisibility(forgotPasswordGroup, false);
+        SetPanelVisibility(resetPasswordGroup, false);
+
+        if (messageBoxPanel != null)
+            messageBoxPanel.SetActive(false);
+
+        // Tự động gắn sự kiện click nếu chưa gán thủ công trong OnClick() của Inspector
+        BindButtonIfEmpty(sendForgotCodeButton, OnSendForgotPasswordClicked);
+        BindButtonIfEmpty(forgotBackButton, SwitchToLogin);
+        BindButtonIfEmpty(confirmResetButton, OnConfirmResetPasswordClicked);
+        BindButtonIfEmpty(resetBackButton, SwitchToLogin);
+    }
+
+    private void BindButtonIfEmpty(Button btn, UnityEngine.Events.UnityAction action)
+    {
+        if (btn != null && btn.onClick.GetPersistentEventCount() == 0)
+        {
+            btn.onClick.AddListener(action);
+        }
+    }
+
+    // ==================== ĐĂNG NHẬP ====================
+    public void OnLoginButtonClicked()
+    {
+        if (isLoggingIn) return;
+
+        if (string.IsNullOrEmpty(loginEmailInput.text) || string.IsNullOrEmpty(loginPasswordInput.text))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập đầy đủ Email và Mật khẩu!");
+            return;
+        }
+
+        isLoggingIn = true;
+        if (errorText != null) errorText.text = "Đang đăng nhập...";
+
+        AuthManager.Instance.Login(loginEmailInput.text, loginPasswordInput.text,
+            (errorMsg) => {
+                isLoggingIn = false;
+                localLoginFailCount++;
+                if (localLoginFailCount >= 3)
+                {
+                    localLoginFailCount = 0;
+                    SwitchToRegister();
+                    ShowMessageBox("Chưa có tài khoản?", "Bạn đã nhập sai 3 lần. Hãy đăng ký ngay!");
+                }
+                else
+                {
+                    ShowMessageBox("Đăng nhập thất bại", $"{errorMsg}\n(Lần {localLoginFailCount}/3)");
+                }
+                if (errorText != null) errorText.text = "";
+            },
+            async () => {
+                localLoginFailCount = 0;
+
+                if (NakamaManager.Instance == null)
+                {
+                    isLoggingIn = false;
+                    if (errorText != null) errorText.text = "";
+                    ShowMessageBox("Lỗi hệ thống", "Chưa gắn GameObject NakamaManager trong Scene!");
+                    return;
+                }
+
+                if (errorText != null) errorText.text = "Đang kết nối máy chủ Game...";
+
+                bool nakamaConnected = await NakamaManager.Instance.ConnectWithAspNetJwtAsync(AuthManager.Instance.JwtToken);
+                if (nakamaConnected)
+                {
+                    await NakamaManager.Instance.GetPlayerLoadoutJsonAsync();
+                    isLoggingIn = false;
+                    if (errorText != null) errorText.text = "";
+                    SceneManager.LoadScene("MainMenuUI");
+                }
+                else
+                {
+                    isLoggingIn = false;
+                    if (errorText != null) errorText.text = "";
+                    ShowMessageBox("Lỗi kết nối", "Đăng nhập thành công nhưng không thể kết nối tới Game Server!");
+                }
+            });
+    }
+
+    // ==================== ĐĂNG KÝ ====================
+    public void OnRegisterButtonClicked()
+    {
+        if (string.IsNullOrEmpty(registerEmailInput.text) ||
+            string.IsNullOrEmpty(registerPasswordInput.text) ||
+            string.IsNullOrEmpty(registerUsernameInput.text))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập đầy đủ thông tin!");
+            return;
+        }
+
+        if (errorText != null) errorText.text = "Đang tạo tài khoản...";
+
+        AuthManager.Instance.Register(registerEmailInput.text, registerPasswordInput.text, registerUsernameInput.text,
+            (successMsg) => {
+                ShowMessageBox("Thành công", successMsg);
+                if (errorText != null) errorText.text = "";
+                SwitchToLogin();
+            },
+            (error) => {
+                ShowMessageBox("Đăng ký thất bại", error);
+                if (errorText != null) errorText.text = "";
+            });
+    }
+
+    // ==================== QUÊN MẬT KHẨU (BƯỚC 1: GỬI MÃ) ====================
+    public void OnSendForgotPasswordClicked()
+    {
+        string email = forgotPasswordEmailInput != null ? forgotPasswordEmailInput.text.Trim() : "";
+        if (string.IsNullOrEmpty(email))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập Email để khôi phục!");
+            return;
+        }
+
+        if (errorText != null) errorText.text = "Đang gửi yêu cầu...";
+        if (sendForgotCodeButton != null) sendForgotCodeButton.interactable = false;
+
+        AuthManager.Instance.ForgotPassword(email,
+            (successMsg) => {
+                if (sendForgotCodeButton != null) sendForgotCodeButton.interactable = true;
+                ShowMessageBox("Kiểm tra Email", successMsg);
+                if (errorText != null) errorText.text = "";
+
+                SwitchToResetPassword();
+            },
+            (error) => {
+                if (sendForgotCodeButton != null) sendForgotCodeButton.interactable = true;
+                ShowMessageBox("Lỗi", error);
+                if (errorText != null) errorText.text = "";
+            });
+    }
+
+    // ==================== ĐẶT LẠI MẬT KHẨU (BƯỚC 2: NHẬP MÃ) ====================
+    public void OnConfirmResetPasswordClicked()
+    {
+        string token = resetTokenInput != null ? resetTokenInput.text.Trim() : "";
+        string newPass = resetNewPasswordInput != null ? resetNewPasswordInput.text : "";
+
+        if (string.IsNullOrEmpty(token))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập mã xác nhận từ hộp thư Gmail!");
+            return;
+        }
+
+        if (newPass.Length < 6)
+        {
+            ShowMessageBox("Lỗi", "Mật khẩu mới phải có ít nhất 6 ký tự!");
+            return;
+        }
+
+        if (resetConfirmPasswordInput != null && newPass != resetConfirmPasswordInput.text)
+        {
+            ShowMessageBox("Lỗi", "Mật khẩu nhập lại không khớp!");
+            return;
+        }
+
+        if (errorText != null) errorText.text = "Đang cập nhật mật khẩu...";
+        if (confirmResetButton != null) confirmResetButton.interactable = false;
+
+        AuthManager.Instance.ResetPassword(token, newPass,
+            (successMsg) => {
+                if (confirmResetButton != null) confirmResetButton.interactable = true;
+                ShowMessageBox("Thành công", successMsg);
+                if (errorText != null) errorText.text = "";
+
+                SwitchToLogin();
+            },
+            (error) => {
+                if (confirmResetButton != null) confirmResetButton.interactable = true;
+                ShowMessageBox("Đặt lại mật khẩu thất bại", error);
+                if (errorText != null) errorText.text = "";
+            });
+    }
+
+    // ==================== CHUYỂN FORM ====================
+    public void SwitchToRegister()
+    {
+        SetPanelVisibility(loginFormGroup, false);
+        SetPanelVisibility(registerFormGroup, true);
+        SetPanelVisibility(forgotPasswordGroup, false);
+        SetPanelVisibility(resetPasswordGroup, false);
+
+        if (loginEmailInput != null) loginEmailInput.text = "";
+        if (loginPasswordInput != null) loginPasswordInput.text = "";
+        if (errorText != null) errorText.text = "";
+    }
+
+    public void SwitchToLogin()
+    {
+        localLoginFailCount = 0;
+        SetPanelVisibility(registerFormGroup, false);
+        SetPanelVisibility(loginFormGroup, true);
+        SetPanelVisibility(forgotPasswordGroup, false);
+        SetPanelVisibility(resetPasswordGroup, false);
+
+        if (registerEmailInput != null) registerEmailInput.text = "";
+        if (registerPasswordInput != null) registerPasswordInput.text = "";
+        if (registerUsernameInput != null) registerUsernameInput.text = "";
+        if (forgotPasswordEmailInput != null) forgotPasswordEmailInput.text = "";
+        if (resetTokenInput != null) resetTokenInput.text = "";
+        if (resetNewPasswordInput != null) resetNewPasswordInput.text = "";
+        if (resetConfirmPasswordInput != null) resetConfirmPasswordInput.text = "";
+        if (errorText != null) errorText.text = "";
+    }
+
+    public void SwitchToForgotPassword()
+    {
+        SetPanelVisibility(loginFormGroup, false);
+        SetPanelVisibility(registerFormGroup, false);
+        SetPanelVisibility(forgotPasswordGroup, true);
+        SetPanelVisibility(resetPasswordGroup, false);
+        if (errorText != null) errorText.text = "";
+    }
+
+    public void SwitchToResetPassword()
+    {
+        SetPanelVisibility(loginFormGroup, false);
+        SetPanelVisibility(registerFormGroup, false);
+        SetPanelVisibility(forgotPasswordGroup, false);
+        SetPanelVisibility(resetPasswordGroup, true);
+        if (errorText != null) errorText.text = "";
+    }
+
+    // ==================== HÀM HỖ TRỢ ====================
+    private void SetPanelVisibility(GameObject panel, bool isVisible)
+    {
+        if (panel == null) return;
+        CanvasGroup cg = panel.GetComponent<CanvasGroup>();
+        if (cg != null)
+        {
+            cg.alpha = isVisible ? 1f : 0f;
+            cg.interactable = isVisible;
+            cg.blocksRaycasts = isVisible;
+        }
+        else
+        {
+            panel.SetActive(isVisible);
+        }
+    }
+
+    public void ShowMessageBox(string title, string content)
+    {
+        if (messageBoxPanel != null)
+        {
+            messageBoxPanel.SetActive(true);
+            if (messageBoxText != null)
+                messageBoxText.text = content;
+
+            messageBoxPanel.transform.SetAsLastSibling();
+
+            CanvasGroup cg = messageBoxPanel.GetComponent<CanvasGroup>();
+            if (cg != null)
+            {
+                cg.alpha = 1f;
+                cg.interactable = true;
+                cg.blocksRaycasts = true;
+            }
+        }
+    }
+
+    public void CloseMessageBox()
+    {
+        if (messageBoxPanel != null)
+        {
+            CanvasGroup cg = messageBoxPanel.GetComponent<CanvasGroup>();
+            if (cg != null)
+            {
+                cg.alpha = 0f;
+                cg.interactable = false;
+                cg.blocksRaycasts = false;
+            }
+            messageBoxPanel.SetActive(false);
+        }
+    }
+}
+
+================ origin/feat/nakama-manager ================
+
+--- FILE: data/modules/sync_bridge.lua ---
+local nk = require("nakama")
+
+-- Trong Nakama Lua runtime, hàm os.getenv bị khóa vì lý do bảo mật nên pcall(os.getenv, key) luôn lỗi.
+-- Phải đọc biến môi trường Docker thông qua nk.get_context().env.
+local function get_env_or_default(key, default_val)
+    local ok, ctx = pcall(nk.get_context)
+    if ok and type(ctx) == "table" and type(ctx.env) == "table" then
+        local val = ctx.env[key]
+        if type(val) == "string" and val ~= "" then
+            return val
+        end
+    end
+    return default_val
+end
+
+-- Mặc định trỏ về host.docker.internal:5259 khi chạy local cùng Docker;
+-- nếu set biến môi trường GAME_BACKEND_URL trong docker-compose.yml thì sẽ tự động ưu tiên biến đó.
+local GAME_BACKEND_URL = get_env_or_default("GAME_BACKEND_URL", "http://host.docker.internal:5259")
+local INTERNAL_SYNC_KEY = get_env_or_default("INTERNAL_SYNC_KEY", "meowbelsieubelsieungu")
+
+local function decode_payload(payload)
+    if payload == nil or payload == "" then
+        return {}
+    end
+    local ok, decoded = pcall(nk.json_decode, payload)
+    if not ok or decoded == nil then
+        return {}
+    end
+    if type(decoded) == "string" then
+        local ok2, decoded2 = pcall(nk.json_decode, decoded)
+        if ok2 and type(decoded2) == "table" then
+            return decoded2
+        end
+        return {}
+    end
+    if type(decoded) == "table" then
+        return decoded
+    end
+    return {}
+end
+
+local function send_to_game_backend(path, payload_table)
+    if INTERNAL_SYNC_KEY == "" then
+        nk.logger_error("Thiếu biến môi trường INTERNAL_SYNC_KEY trong Nakama!")
+        return nil, "Missing INTERNAL_SYNC_KEY"
+    end
+
+    local base_url = string.gsub(GAME_BACKEND_URL, "/+$", "")
+    local url = base_url .. path
+    local headers = {
+        ["Content-Type"] = "application/json",
+        ["X-Server-Key"] = INTERNAL_SYNC_KEY
+    }
+    local body = nk.json_encode(payload_table)
+
+    local ok, code, _, resp_body = pcall(nk.http_request, url, "POST", headers, body, 10000)
+    if not ok then
+        nk.logger_warn(string.format("Lỗi HTTP khi gọi GameBackend %s: %s", path, tostring(code)))
+        return nil, tostring(code)
+    end
+
+    if type(code) ~= "number" or code < 200 or code >= 300 then
+        nk.logger_warn(string.format("GameBackend %s trả về lỗi (%s): %s", path, tostring(code), tostring(resp_body)))
+        return nil, tostring(resp_body)
+    end
+
+    local ok_json, decoded = pcall(nk.json_decode, resp_body)
+    if not ok_json or type(decoded) ~= "table" then
+        return nil, "Invalid JSON from GameBackend"
+    end
+
+    return decoded, nil
+end
+
+-- 1. Server -> Nakama: Nhận trạng thái tài khoản chuẩn từ GameBackend
+local function rpc_sync_account_status(context, payload)
+    if context.user_id ~= nil and context.user_id ~= "" then
+        error("Forbidden: server-to-server RPC only")
+    end
+
+    local data = decode_payload(payload)
+    local nakama_user_id = data.nakamaUserId
+    if type(nakama_user_id) ~= "string" or nakama_user_id == "" then
+        error("Missing nakamaUserId")
+    end
+
+    nk.storage_write({
+        {
+            collection = "system_sync",
+            key = "account_status",
+            user_id = nakama_user_id,
+            value = {
+                gameBackendUserId = data.userId,
+                isActive = data.isActive == true,
+                tokenVersion = data.tokenVersion or 1,
+                syncedAtUtc = data.syncedAtUtc or ""
+            },
+            permission_read = 1,
+            permission_write = 0
+        }
+    })
+
+    if data.isActive == false then
+        pcall(nk.account_ban_id, nakama_user_id)
+    else
+        pcall(nk.account_unban_id, nakama_user_id)
+    end
+
+    nk.logger_info(string.format(
+        "Đã đồng bộ trạng thái từ GameBackend cho NakamaUser %s (isActive=%s, tokenVersion=%s)",
+        nakama_user_id, tostring(data.isActive), tostring(data.tokenVersion)
+    ))
+
+    return nk.json_encode({
+        synced = true,
+        nakamaUserId = nakama_user_id
+    })
+end
+
+-- 2. Nakama -> Server -> Nakama: Xác minh trạng thái tài khoản từ GameBackend
+local function rpc_pull_account_from_server(context, payload)
+    local data = decode_payload(payload)
+    local target_uid = context.user_id
+    if (target_uid == nil or target_uid == "") and type(data.nakamaUserId) == "string" then
+        target_uid = data.nakamaUserId
+    end
+
+    if type(target_uid) ~= "string" or target_uid == "" then
+        error("Missing nakamaUserId")
+    end
+
+    local server_data, err = send_to_game_backend("/api/internal/sync/verify-account", {
+        nakamaUserId = target_uid
+    })
+    if err ~= nil then
+        error("Sync from GameBackend failed: " .. tostring(err))
+    end
+
+    nk.storage_write({
+        {
+            collection = "system_sync",
+            key = "account_status",
+            user_id = target_uid,
+            value = server_data,
+            permission_read = 1,
+            permission_write = 0
+        }
+    })
+
+    return nk.json_encode(server_data)
+end
+
+-- 3. Nakama -> Server -> Nakama: Đẩy kết quả trận sang GameBackend để xử lý chính & đồng bộ ngược lại
+local function rpc_submit_match_to_server(context, payload)
+    local data = decode_payload(payload)
+    if type(data.matchId) ~= "string" or data.matchId == "" then
+        error("Missing matchId")
+    end
+
+    local idempotency_key = data.idempotencyKey
+    if type(idempotency_key) ~= "string" or idempotency_key == "" then
+        idempotency_key = "match_" .. data.matchId
+    end
+
+    local sync_payload = {
+        idempotencyKey = idempotency_key,
+        matchId = data.matchId,
+        players = data.players or {}
+    }
+
+    local server_result, err = send_to_game_backend("/api/internal/sync/match-result", sync_payload)
+    if err ~= nil then
+        error("GameBackend rejected match sync: " .. tostring(err))
+    end
+
+    if type(server_result.players) == "table" then
+        local writes = {}
+        for _, p in ipairs(server_result.players) do
+            if type(p) == "table" and type(p.nakamaUserId) == "string" and p.nakamaUserId ~= "" then
+                table.insert(writes, {
+                    collection = "player_progress",
+                    key = "last_match_result",
+                    user_id = p.nakamaUserId,
+                    value = p,
+                    permission_read = 1,
+                    permission_write = 0
+                })
+            end
+        end
+        if #writes > 0 then
+            nk.storage_write(writes)
+        end
+    end
+
+    return nk.json_encode(server_result)
+end
+
+nk.register_rpc(rpc_sync_account_status, "sync_account_status")
+nk.register_rpc(rpc_pull_account_from_server, "pull_account_from_server")
+nk.register_rpc(rpc_submit_match_to_server, "submit_match_to_server")
+
+nk.logger_info(string.format("sync_bridge.lua loaded -> GAME_BACKEND_URL=%s", GAME_BACKEND_URL))
+
+--- FILE: docker-compose.yml ---
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: fps-nakama-postgres
+    environment:
+      POSTGRES_DB: nakama
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: localpassword123
+    volumes:
+      - nakama_pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nakama"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  nakama:
+    image: heroiclabs/nakama:latest
+    container_name: fps-nakama-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./data/modules:/nakama/data/modules
+    ports:
+      - "7349:7349"
+      - "7350:7350"
+      - "7351:7351"
+    environment:
+     - GAME_BACKEND_URL=http://host.docker.internal:5259
+     - INTERNAL_SYNC_KEY=meowbelsieubelsieungu
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - >
+        /nakama/nakama migrate up --database.address postgres:localpassword123@postgres:5432/nakama &&
+        exec /nakama/nakama
+        --name fps-nakama-1
+        --database.address postgres:localpassword123@postgres:5432/nakama
+        --runtime.path /nakama/data/modules
+        --socket.server_key meowsieubeotentuyenutit
+        --runtime.http_key toibibeohahahihihuhu
+    restart: unless-stopped
+
+volumes:
+  nakama_pgdata:
+
+================ origin/feature/gameplay ================
+
+--- FILE: Assets/Script_Contain/GameManager.cs ---
+using UnityEngine;
+using UnityEngine.UI;
+
+public class GameManager : MonoBehaviour
+{
+    [Header("Camera Sensitivity Settings")]
+    public float mouseSensitivity = 1f; 
+    [Tooltip("Hệ số nhân độ nhạy (Càng nhỏ Camera xoay càng chậm)")]
+    public float sensitivityMultiplier = 10f; 
+    public bool invertY = true; 
+
+    [Header("UI Settings")]
+    public GameObject trainingMenuPanel; 
+    public Slider sensitivitySlider; 
+    public TMPro.TextMeshProUGUI sensitivityValueText; 
+
+    public bool isMenuOpen { get; private set; } = false; 
+
+    private CanvasGroup trainingMenuCanvasGroup;
+    private Unity.Cinemachine.CinemachineInputAxisController inputAxisController;
+    private Shooting playerShooting; 
+
+    void Start()
+    {
+        inputAxisController = FindFirstObjectByType<Unity.Cinemachine.CinemachineInputAxisController>();
+        playerShooting = FindFirstObjectByType<Shooting>();
+
+        if (PlayerPrefs.HasKey("MouseSensitivity"))
+            mouseSensitivity = PlayerPrefs.GetFloat("MouseSensitivity");
+        
+        if (sensitivitySlider != null)
+        {
+            sensitivitySlider.value = mouseSensitivity;
+            sensitivitySlider.onValueChanged.AddListener(SetSensitivity);
+        }
+
+        ApplySensitivity();
+        UpdateSensitivityText();
+
+        if (trainingMenuPanel != null)
+        {
+            trainingMenuCanvasGroup = trainingMenuPanel.GetComponent<CanvasGroup>();
+            trainingMenuCanvasGroup.alpha = 0f;
+            trainingMenuCanvasGroup.interactable = false;
+            trainingMenuCanvasGroup.blocksRaycasts = false;
+        }
+
+        SetCursorState(false);
+    }
+
+    void Update()
+    {
+        if (Input.GetKeyDown(KeyCode.Escape))
+        {
+            TrainingManager tm = FindFirstObjectByType<TrainingManager>();
+            if (tm != null && tm.IsPlacingModeActive) return; // Không mở menu khi đang đặt Bot
+
+            if (isMenuOpen) ResumeGame();
+            else PauseGame();
+        }
+    }
+
+    // ==================== QUẢN LÝ ĐỘ NHẠY ====================
+    public void SetSensitivity(float newSensitivity)
+    {
+        mouseSensitivity = newSensitivity;
+        ApplySensitivity();
+        UpdateSensitivityText();
+        PlayerPrefs.SetFloat("MouseSensitivity", mouseSensitivity);
+        PlayerPrefs.Save();
+    }
+
+    private void ApplySensitivity()
+    {
+        if (inputAxisController == null) return;
+
+        if (inputAxisController.Controllers.Count > 0)
+            inputAxisController.Controllers[0].Input.Gain = mouseSensitivity * sensitivityMultiplier;
+        
+        if (inputAxisController.Controllers.Count > 1)
+        {
+            float yGain = mouseSensitivity * sensitivityMultiplier;
+            if (invertY) yGain *= -1f;
+            inputAxisController.Controllers[1].Input.Gain = yGain;
+        }
+    }
+
+    private void UpdateSensitivityText()
+    {
+        if (sensitivityValueText != null)
+            sensitivityValueText.text = $"Độ nhạy: {mouseSensitivity:F1}";
+    }
+
+    // ==================== QUẢN LÝ CHUỘT & MENU ====================
+    public void SetCursorState(bool showCursor)
+    {
+        if (showCursor)
+        {
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
+            if (inputAxisController != null) inputAxisController.enabled = false;
+        }
+        else
+        {
+            Cursor.visible = false;
+            Cursor.lockState = CursorLockMode.Locked;
+            if (inputAxisController != null) inputAxisController.enabled = true;
+        }
+    }
+
+    public void PauseGame()
+    {
+        isMenuOpen = true;
+        SetCursorState(true);
+        if (playerShooting != null) playerShooting.canFire = false;
+
+        if (trainingMenuCanvasGroup != null)
+        {
+            trainingMenuCanvasGroup.alpha = 1f;
+            trainingMenuCanvasGroup.interactable = true;
+            trainingMenuCanvasGroup.blocksRaycasts = true;
+            trainingMenuPanel.transform.SetAsLastSibling();
+        }
+    }
+
+    public void ResumeGame()
+    {
+        isMenuOpen = false;
+        SetCursorState(false);
+        if (playerShooting != null) playerShooting.canFire = true;
+
+        if (trainingMenuCanvasGroup != null)
+        {
+            trainingMenuCanvasGroup.alpha = 0f;
+            trainingMenuCanvasGroup.interactable = false;
+            trainingMenuCanvasGroup.blocksRaycasts = false;
+        }
+    }
+
+    public void CloseMenuFromScript()
+    {
+        ResumeGame();
+    }
+}
+
+--- FILE: Assets/Script_Contain/Player/Shooting.cs ---
+using UnityEngine;
+using UnityEngine.UI;
+using TMPro; 
+using System.Collections; 
+
+public class Shooting : MonoBehaviour
+{
+    private Camera mainCam;
+    private GameManager gameManager; 
+
+    [Header("References")]
+    public Transform weaponPivot;        
+    public Transform bulletTransform;    
+    public GameObject bullet;            
+    public Bullet _bullet;               
+    
+    [Header("Muzzle Flash")]
+    public ParticleSystem muzzleFlash;   
+    public float flashDuration = 0.05f;  
+
+    [Header("Weapon Aim Settings")]
+    public float maxAimDistance = 1000f; 
+    public float weaponRotateSpeed = 15f; 
+
+    [Header("UI Crosshair Settings")]
+    public RectTransform crosshairUI;    
+    public float baseCrosshairSize = 40f; 
+    public float crosshairPixelPerDegree = 5f; 
+    public float crosshairExpandSpeed = 15f; 
+    public float crosshairShrinkSpeed = 8f;  
+    private float currentCrosshairSize;
+
+    [Header("Ammo & Magazine Settings")]
+    public int magazineSize = 30;       
+    public int currentAmmo;             
+    public int maxReserveAmmo = 100;    
+    public int currentReserveAmmo;      
+    public float reloadTime = 2f;
+    public bool isReloading = false;
+    
+    [Header("UI Ammo Settings")]
+    public TextMeshProUGUI ammoText; 
+    public Image ammoIcon;              // THÊM DÒNG NÀY: Kéo Image icon viên đạn vào
+    public CanvasGroup ammoCanvasGroup; // Kéo Canvas Group chung vào
+
+    [Header("Firing Settings")]
+    public bool canFire = true;
+    private float timer;
+    public float timeBetweenBullets = 0.15f; 
+    public int bulletsPerShot = 1;
+    public float delayBetweenBullets = 0f;
+
+    [Header("Spread (Độ tản đạn)")]
+    public float baseSpread = 0.5f;      
+    public float maxSpread = 5f;         
+    public float spreadIncreasePerShot = 0.2f; 
+    public float spreadDecreaseRate = 5f;      
+
+    private float currentSpread = 0f;
+    private int bulletsFiredInBurst = 0;
+    private float burstTimer = 0f;
+    private bool isBursting = false;
+
+    void Start()
+    {
+        mainCam = Camera.main;
+        gameManager = FindFirstObjectByType<GameManager>(); 
+        currentSpread = baseSpread;
+
+        currentAmmo = magazineSize;
+        currentReserveAmmo = maxReserveAmmo;
+        UpdateAmmoUI();
+
+        if (crosshairUI != null)
+        {
+            currentCrosshairSize = baseCrosshairSize;
+            crosshairUI.sizeDelta = new Vector2(currentCrosshairSize, currentCrosshairSize);
+        }
+    }
+
+    void Update()
+    {
+        RotateWeaponPivot(); 
+        HandleFiring();
+        HandleBurst();
+        HandleCooldown();
+        HandleSpreadRecovery();
+        HandleCrosshairAnimation(); 
+
+        if (Input.GetKeyDown(KeyCode.R) && !isReloading && currentAmmo < magazineSize && currentReserveAmmo > 0)
+        {
+            StartCoroutine(Reload());
+        }
+    }
+
+    void RotateWeaponPivot()
+    {
+        if (weaponPivot == null || mainCam == null) return;
+        Quaternion cameraRotation = mainCam.transform.rotation;
+        weaponPivot.rotation = Quaternion.Slerp(weaponPivot.rotation, cameraRotation, Time.deltaTime * weaponRotateSpeed);
+    }
+
+    void HandleFiring()
+    {
+        if (gameManager != null && gameManager.isMenuOpen) return;
+        if (isReloading) return;
+
+        if (Input.GetMouseButton(0) && canFire && !isBursting)
+        {
+            if (currentAmmo <= 0)
+            {
+                if (currentReserveAmmo > 0) StartCoroutine(Reload());
+                return;
+            }
+
+            canFire = false; 
+            currentAmmo--;
+            UpdateAmmoUI();
+
+            StartBurst();
+        }
+    }
+
+    void HandleCooldown()
+    {
+        if (!canFire)
+        {
+            timer += Time.deltaTime;
+            if (timer > timeBetweenBullets)
+            {
+                canFire = true; 
+                timer = 0f;
+            }
+        }
+    }
+
+    void HandleSpreadRecovery()
+    {
+        if (!Input.GetMouseButton(0))
+            currentSpread = Mathf.MoveTowards(currentSpread, baseSpread, spreadDecreaseRate * Time.deltaTime);
+    }
+
+    void StartBurst()
+    {
+        if (bulletsPerShot <= 1) { FireBullet(); return; }
+        isBursting = true;
+        bulletsFiredInBurst = 0;
+        burstTimer = 0f;
+        FireBullet();
+        bulletsFiredInBurst++;
+    }
+
+    void HandleBurst()
+    {
+        if (!isBursting) return;
+        if (delayBetweenBullets <= 0f)
+        {
+            while (bulletsFiredInBurst < bulletsPerShot) { FireBullet(); bulletsFiredInBurst++; }
+            isBursting = false;
+            return;
+        }
+        burstTimer += Time.deltaTime;
+        if (burstTimer >= delayBetweenBullets)
+        {
+            burstTimer = 0f;
+            FireBullet();
+            bulletsFiredInBurst++;
+            if (bulletsFiredInBurst >= bulletsPerShot) isBursting = false;
+        }
+    }
+
+    void FireBullet()
+    {
+        if (bulletTransform == null || bullet == null) return;
+
+        if (muzzleFlash != null)
+        {
+            muzzleFlash.Play(); 
+            StartCoroutine(StopMuzzleFlash()); 
+        }
+
+        Ray ray = mainCam.ScreenPointToRay(new Vector3(Screen.width / 2f, Screen.height / 2f, 0));
+        Vector3 fireDirection = ray.direction;
+
+        float randomSpreadY = Random.Range(-currentSpread, currentSpread);
+        float randomSpreadX = Random.Range(-currentSpread, currentSpread);
+        fireDirection = Quaternion.Euler(randomSpreadX, randomSpreadY, 0f) * fireDirection;
+
+        Quaternion bulletRotation = Quaternion.LookRotation(fireDirection);
+
+        GameObject newBullet = Instantiate(bullet, bulletTransform.position, bulletRotation);
+        
+        if (_bullet != null && newBullet.GetComponent<Bullet>() != null)
+            newBullet.GetComponent<Bullet>().damage = _bullet.damage;
+
+        currentSpread = Mathf.Min(currentSpread + spreadIncreasePerShot, maxSpread);
+    }
+
+    // ==================== HỆ THỐNG THAY ĐẠN (CÓ LÀM MỜ TEXT VÀ ICON) ====================
+    IEnumerator Reload()
+    {
+        isReloading = true;
+        
+        // Đổi text thành "Đang thay đạn..." (Tùy chọn)
+        if (ammoText != null) ammoText.text = "Reloading...";
+        
+        // Nếu có icon, có thể làm mờ icon đi một chút
+        if (ammoIcon != null) ammoIcon.color = new Color(ammoIcon.color.r, ammoIcon.color.g, ammoIcon.color.b, 0.5f);
+
+        if (ammoCanvasGroup != null)
+        {
+            // 1. Làm mờ dần (Fade Out) cả Text và Icon
+            float elapsed = 0f;
+            while (elapsed < reloadTime / 2f)
+            {
+                elapsed += Time.deltaTime;
+                ammoCanvasGroup.alpha = Mathf.Lerp(1f, 0.2f, elapsed / (reloadTime / 2f));
+                yield return null;
+            }
+
+            yield return new WaitForSeconds(reloadTime / 2f);
+
+            // 2. Làm đậm lại (Fade In)
+            elapsed = 0f;
+            while (elapsed < reloadTime / 2f)
+            {
+                elapsed += Time.deltaTime;
+                ammoCanvasGroup.alpha = Mathf.Lerp(0.2f, 1f, elapsed / (reloadTime / 2f));
+                yield return null;
+            }
+            ammoCanvasGroup.alpha = 1f; 
+        }
+        else
+        {
+            yield return new WaitForSeconds(reloadTime);
+        }
+
+        // Trả lại màu sắc bình thường cho icon
+        if (ammoIcon != null) ammoIcon.color = new Color(ammoIcon.color.r, ammoIcon.color.g, ammoIcon.color.b, 1f);
+
+        // Tính toán đạn
+        int ammoNeeded = magazineSize - currentAmmo; 
+        if (currentReserveAmmo >= ammoNeeded)
+        {
+            currentAmmo += ammoNeeded;
+            currentReserveAmmo -= ammoNeeded;
+        }
+        else
+        {
+            currentAmmo += currentReserveAmmo;
+            currentReserveAmmo = 0;
+        }
+
+        isReloading = false;
+        UpdateAmmoUI();
+    }
+
+    void UpdateAmmoUI()
+    {
+        if (ammoText != null)
+        {
+            ammoText.text = $"{currentAmmo} / {currentReserveAmmo}";
+        }
+    }
+
+    IEnumerator StopMuzzleFlash()
+    {
+        yield return new WaitForSeconds(flashDuration);
+        if (muzzleFlash != null) muzzleFlash.Stop();
+    }
+
+    void HandleCrosshairAnimation()
+    {
+        if (crosshairUI == null) return;
+        float targetSize = baseCrosshairSize + (currentSpread * crosshairPixelPerDegree);
+        float speed = (targetSize > currentCrosshairSize) ? crosshairExpandSpeed : crosshairShrinkSpeed;
+        currentCrosshairSize = Mathf.Lerp(currentCrosshairSize, targetSize, Time.deltaTime * speed);
+        crosshairUI.sizeDelta = new Vector2(currentCrosshairSize, currentCrosshairSize);
+    }
+}
+
+--- FILE: Assets/Script_Contain/UI_Script/AuthManager.cs ---
+using UnityEngine;
+using UnityEngine.Networking;
+using System.Collections;
+using System.Text;
+using PlayFab;
+
+public class AuthManager : MonoBehaviour
+{
+    public static AuthManager Instance { get; private set; }
+
+    public bool IsLoggedIn { get; private set; } = false;
+    public string PlayFabId { get; private set; }
+    public string PlayerDisplayName { get; private set; }
+
+    [Header("Backend Settings")]
+    [Tooltip("Địa chỉ IP/URL của Backend (VD: http://IP_AZURE/api/Auth hoặc https://fpsgamebackend.duckdns.org/api/Auth)")]
+    public string backendUrl = "https://fpsgamebackend.duckdns.org/api/Auth";
+
+    private string jwtToken;
+
+    void Awake()
+    {
+        if (Instance != null && Instance != this) { Destroy(gameObject); return; }
+        Instance = this;
+        DontDestroyOnLoad(gameObject);
+    }
+
+    // ==================== 1. ĐĂNG NHẬP ====================
+    public void Login(string email, string password, System.Action<string> onError, System.Action onSuccess)
+    {
+        StartCoroutine(LoginRoutine(email, password, onError, onSuccess));
+    }
+
+    IEnumerator LoginRoutine(string email, string password, System.Action<string> onError, System.Action onSuccess)
+    {
+        var loginData = new LoginRequestDTO { Email = email, Password = password };
+        string json = JsonUtility.ToJson(loginData);
+
+        using (UnityWebRequest req = new UnityWebRequest($"{backendUrl}/login", "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    yield break;
+                }
+
+                var errObj = TryParseServerMessage(responseText);
+                onError?.Invoke(!string.IsNullOrEmpty(errObj?.message) ? errObj.message : "Sai tài khoản hoặc mật khẩu!");
+                yield break;
+            }
+
+            var response = JsonUtility.FromJson<LoginResponseDTO>(responseText);
+            jwtToken = response.token;
+            PlayerDisplayName = response.username;
+            PlayFabId = response.playFabId;
+
+            PlayFabSettings.staticPlayer.ClientSessionTicket = response.sessionTicket;
+            PlayFabSettings.staticPlayer.PlayFabId = response.playFabId;
+            PlayFabSettings.staticPlayer.EntityToken = response.entityToken;
+
+            IsLoggedIn = true;
+            onSuccess?.Invoke();
+        }
+    }
+
+    // ==================== 2. ĐĂNG KÝ ====================
+    public void Register(string email, string password, string username, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        StartCoroutine(RegisterRoutine(email, password, username, onSuccess, onError));
+    }
+
+    IEnumerator RegisterRoutine(string email, string password, string username, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var registerData = new RegisterRequestDTO { Email = email, Password = password, Username = username };
+        string json = JsonUtility.ToJson(registerData);
+
+        using (UnityWebRequest req = new UnityWebRequest($"{backendUrl}/register", "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                onSuccess?.Invoke(parsed?.message ?? "Tạo tài khoản thành công!");
+            }
+            else
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    yield break;
+                }
+
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    // ==================== 3. QUÊN MẬT KHẨU (BƯỚC 1: GỬI MÃ VỀ EMAIL) ====================
+    public void ForgotPassword(string email, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        StartCoroutine(ForgotRoutine(email, onSuccess, onError));
+    }
+
+    IEnumerator ForgotRoutine(string email, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var forgotData = new ForgotPasswordRequestDTO { Email = email };
+        string json = JsonUtility.ToJson(forgotData);
+
+        using (UnityWebRequest req = new UnityWebRequest($"{backendUrl}/forgot-password", "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                if (!string.IsNullOrEmpty(parsed?.devToken))
+                    Debug.Log($"<color=yellow>[DEV] Mã khôi phục của bạn là: {parsed.devToken}</color>");
+
+                onSuccess?.Invoke(parsed?.message ?? "Mã khôi phục đã được gửi vào email!");
+            }
+            else
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn gửi yêu cầu quá nhanh, vui lòng đợi 1 phút!");
+                    yield break;
+                }
+
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    // ==================== 4. ĐẶT LẠI MẬT KHẨU (BƯỚC 2: KIỂM TRA MÃ & ĐỔI MẬT KHẨU) ====================
+    public void ResetPassword(string email, string token, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            onError?.Invoke("Mã xác nhận không được để trống!");
+            return;
+        }
+        StartCoroutine(ResetPasswordRoutine(email, token, newPassword, onSuccess, onError));
+    }
+
+    IEnumerator ResetPasswordRoutine(string email, string token, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var resetData = new ResetPasswordRequestDTO
+        {
+            Email = email.Trim(),
+            Token = token.Trim(),
+            NewPassword = newPassword
+        };
+        string json = JsonUtility.ToJson(resetData);
+
+        using (UnityWebRequest req = new UnityWebRequest($"{backendUrl}/reset-password", "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                onSuccess?.Invoke(parsed?.message ?? "Đặt lại mật khẩu thành công!");
+            }
+            else
+            {
+                if (req.responseCode == 429)
+                {
+                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    yield break;
+                }
+
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    // ==================== 5. ĐỔI MẬT KHẨU KHI ĐÃ ĐĂNG NHẬP (YÊU CẦU JWT) ====================
+    public void ChangePassword(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        if (string.IsNullOrEmpty(jwtToken))
+        {
+            onError?.Invoke("Bạn chưa đăng nhập!");
+            return;
+        }
+        StartCoroutine(ChangePasswordRoutine(oldPassword, newPassword, onSuccess, onError));
+    }
+
+    IEnumerator ChangePasswordRoutine(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
+    {
+        var changeData = new ChangePasswordRequestDTO { OldPassword = oldPassword, NewPassword = newPassword };
+        string json = JsonUtility.ToJson(changeData);
+
+        using (UnityWebRequest req = new UnityWebRequest($"{backendUrl}/change-password", "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+            req.SetRequestHeader("Authorization", $"Bearer {jwtToken}");
+
+            yield return req.SendWebRequest();
+
+            string responseText = req.downloadHandler.text;
+            var parsed = TryParseServerMessage(responseText);
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                onSuccess?.Invoke(parsed?.message ?? "Đổi mật khẩu thành công!");
+            }
+            else
+            {
+                string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
+                onError?.Invoke("Lỗi: " + serverMsg);
+            }
+        }
+    }
+
+    // ==================== 6. ĐĂNG XUẤT ====================
+    public void Logout()
+    {
+        IsLoggedIn = false;
+        PlayFabId = null;
+        PlayerDisplayName = null;
+        jwtToken = null;
+
+        PlayFabSettings.staticPlayer.ClientSessionTicket = null;
+        PlayFabSettings.staticPlayer.EntityToken = null;
+        PlayFabSettings.staticPlayer.PlayFabId = null;
+        PlayFabClientAPI.ForgetAllCredentials();
+
+        PlayerPrefs.DeleteKey("PlayFabSessionTicket");
+        PlayerPrefs.DeleteKey("PlayFabId");
+        PlayerPrefs.Save();
+
+        Debug.Log("<color=green>Đã đăng xuất!</color>");
+    }
+
+    // ==================== HÀM PHỤ TRỢ PARSE JSON AN TOÀN ====================
+    private ServerMessageDTO TryParseServerMessage(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonUtility.FromJson<ServerMessageDTO>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // ==================== CÁC LỚP DTO ====================
+    [System.Serializable] private class LoginRequestDTO { public string Email; public string Password; }
+    [System.Serializable] private class LoginResponseDTO { public string token; public string username; public string playFabId; public string sessionTicket; public string entityToken; }
+    [System.Serializable] private class RegisterRequestDTO { public string Email; public string Password; public string Username; }
+    [System.Serializable] private class ForgotPasswordRequestDTO { public string Email; }
+    [System.Serializable] private class ResetPasswordRequestDTO { public string Email; public string Token; public string NewPassword; }
+    [System.Serializable] private class ChangePasswordRequestDTO { public string OldPassword; public string NewPassword; }
+    [System.Serializable] private class ServerMessageDTO { public string message; public string devToken; }
+}
+
+--- FILE: Assets/Script_Contain/UI_Script/LoginUi.cs ---
+using UnityEngine;
+using UnityEngine.UI;
+using TMPro;
+using UnityEngine.SceneManagement;
+
+public class LoginUI : MonoBehaviour
+{
+    [Header("--- LOGIN FORM ---")]
+    public TMP_InputField loginEmailInput;
+    public TMP_InputField loginPasswordInput;
+    public Button loginButton;
+    public GameObject loginFormGroup;
+
+    [Header("--- REGISTER FORM ---")]
+    public TMP_InputField registerEmailInput;
+    public TMP_InputField registerUsernameInput;
+    public TMP_InputField registerPasswordInput;
+    public Button registerButton;
+    public GameObject registerFormGroup;
+
+    [Header("--- FORGOT PASSWORD FORM ---")]
+    public GameObject forgotPasswordGroup;
+    public TMP_InputField forgotPasswordEmailInput;
+    public Button sendForgotPasswordButton;
+    public Button backToLoginButton;
+    [Tooltip("Thời gian khóa gửi lại mail (giây).")]
+    public float forgotCooldownSeconds = 60f;
+
+    [Header("--- RESET PASSWORD FORM ---")]
+    public GameObject resetPasswordGroup;
+    public TMP_InputField resetCodeInput;
+    public TMP_InputField newPasswordInput;
+    public TMP_InputField confirmPasswordInput;
+    public Button confirmResetPasswordButton;
+    public Button resetBackToLoginButton;
+
+    [Header("--- SHARED ---")]
+    public TextMeshProUGUI errorText;
+
+    [Header("--- MESSAGE BOX (POPUP) ---")]
+    public GameObject messageBoxPanel;
+    public TextMeshProUGUI messageBoxText;
+    public Button messageBoxConfirmButton;
+
+    private int localLoginFailCount = 0;
+    private bool isSubmitting = false;
+    private float forgotCooldownTimer = 0f;
+    private string lastSentEmail = "";
+    private bool hasSentCodeForCurrentEmail = false;
+
+    // Panel tiếp theo sẽ mở ra sau khi bấm nút trên MessageBox (ban đầu giữ ẩn khi MessageBox đang mở)
+    private GameObject pendingNextPanel = null;
+
+    void Start()
+    {
+        ShowOnlyPanel(loginFormGroup);
+
+        if (loginButton != null)
+            loginButton.onClick.AddListener(OnLoginButtonClicked);
+
+        if (registerButton != null)
+            registerButton.onClick.AddListener(OnRegisterButtonClicked);
+
+        if (sendForgotPasswordButton != null)
+            sendForgotPasswordButton.onClick.AddListener(OnSendForgotPasswordClicked);
+
+        if (backToLoginButton != null)
+            backToLoginButton.onClick.AddListener(SwitchToLogin);
+
+        if (confirmResetPasswordButton != null)
+            confirmResetPasswordButton.onClick.AddListener(OnConfirmResetPasswordClicked);
+
+        if (resetBackToLoginButton != null)
+            resetBackToLoginButton.onClick.AddListener(SwitchToLogin);
+
+        if (messageBoxConfirmButton != null)
+            messageBoxConfirmButton.onClick.AddListener(CloseMessageBox);
+
+        HideMessageBoxImmediate();
+        SetActionButtonsInteractable(true);
+    }
+
+    void Update()
+    {
+        if (forgotCooldownTimer > 0f)
+        {
+            forgotCooldownTimer -= Time.deltaTime;
+            if (forgotCooldownTimer < 0f)
+                forgotCooldownTimer = 0f;
+
+            UpdateSendForgotButtonState();
+        }
+    }
+
+    // ==================== ĐĂNG NHẬP ====================
+    public void OnLoginButtonClicked()
+    {
+        if (isSubmitting) return;
+
+        string email = ReadInputValue(loginEmailInput);
+        string password = ReadInputValue(loginPasswordInput);
+
+        if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(password))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập đầy đủ Email và Mật khẩu!");
+            return;
+        }
+
+        SetSubmitting(true);
+        if (errorText != null) errorText.text = "Đang đăng nhập...";
+
+        AuthManager.Instance.Login(email, password,
+            (errorMsg) =>
+            {
+                SetSubmitting(false);
+                localLoginFailCount++;
+                if (localLoginFailCount >= 3)
+                {
+                    localLoginFailCount = 0;
+                    ShowMessageBox("Chưa có tài khoản?", "Bạn đã nhập sai 3 lần. Hãy đăng ký ngay!", registerFormGroup);
+                }
+                else
+                {
+                    ShowMessageBox("Đăng nhập thất bại", $"{errorMsg}\n(Lần {localLoginFailCount}/3)");
+                }
+                if (errorText != null) errorText.text = "";
+            },
+            () =>
+            {
+                SetSubmitting(false);
+                localLoginFailCount = 0;
+                if (errorText != null) errorText.text = "";
+                SceneManager.LoadScene("MainMenuUI");
+            });
+    }
+
+    // ==================== ĐĂNG KÝ ====================
+    public void OnRegisterButtonClicked()
+    {
+        if (isSubmitting) return;
+
+        string email = ReadInputValue(registerEmailInput);
+        string username = ReadInputValue(registerUsernameInput);
+        string password = ReadInputValue(registerPasswordInput);
+
+        if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(password) || string.IsNullOrEmpty(username))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập đầy đủ thông tin!");
+            return;
+        }
+
+        SetSubmitting(true);
+        if (errorText != null) errorText.text = "Đang tạo tài khoản...";
+
+        AuthManager.Instance.Register(email, password, username,
+            (successMsg) =>
+            {
+                SetSubmitting(false);
+                ClearRegisterInputs();
+                ShowMessageBox("Thành công", successMsg, loginFormGroup);
+                if (errorText != null) errorText.text = "";
+            },
+            (error) =>
+            {
+                SetSubmitting(false);
+                ShowMessageBox("Đăng ký thất bại", error);
+                if (errorText != null) errorText.text = "";
+            });
+    }
+
+    // ==================== QUÊN MẬT KHẨU ====================
+    public void OnSendForgotPasswordClicked()
+    {
+        if (isSubmitting) return;
+
+        string email = ReadInputValue(forgotPasswordEmailInput).Trim();
+        if (string.IsNullOrEmpty(email))
+        {
+            ShowMessageBox("Lỗi", "Vui lòng nhập Email để khôi phục!");
+            return;
+        }
+
+        if (hasSentCodeForCurrentEmail &&
+            string.Equals(email, lastSentEmail, System.StringComparison.OrdinalIgnoreCase) &&
+            forgotCooldownTimer > 0f)
+        {
+            ShowMessageBox("Đã gửi mã", $"Mã đã được gửi tới {email}. Vui lòng kiểm tra hộp thư (còn {Mathf.CeilToInt(forgotCooldownTimer)}s mới có thể gửi lại).", resetPasswordGroup);
+            return;
+        }
+
+        SetSubmitting(true);
+        if (errorText != null) errorText.text = "Đang gửi yêu cầu...";
+
+        AuthManager.Instance.ForgotPassword(email,
+            (successMsg) =>
+            {
+                SetSubmitting(false);
+                lastSentEmail = email;
+                hasSentCodeForCurrentEmail = true;
+                forgotCooldownTimer = forgotCooldownSeconds;
+                UpdateSendForgotButtonState();
+
+                ClearResetInputs();
+                ShowMessageBox("Kiểm tra Email", "Hệ thống đã gửi mã xác nhận. Hãy nhập mã xác nhận và mật khẩu mới!", resetPasswordGroup);
+                if (errorText != null) errorText.text = "";
+            },
+            (error) =>
+            {
+                SetSubmitting(false);
+                ShowMessageBox("Lỗi", error);
+                if (errorText != null) errorText.text = "";
+            });
+    }
+
+    // ==================== ĐỔI MẬT KHẨU ====================
+    public void OnConfirmResetPasswordClicked()
+    {
+        if (isSubmitting) return;
+
+        string email = ReadInputValue(forgotPasswordEmailInput).Trim();
+        if (string.IsNullOrEmpty(email)) email = lastSentEmail;
+
+        string code = ReadInputValue(resetCodeInput).Trim();
+        string newPass = ReadInputValue(newPasswordInput);
+        string confirmPass = ReadInputValue(confirmPasswordInput);
+
+        if (string.IsNullOrEmpty(email))
+        {
+            ShowMessageBox("Thiếu Email", "Không tìm thấy email khôi phục. Vui lòng quay lại nhập Email và gửi mã!", forgotPasswordGroup);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(code))
+        {
+            ShowMessageBox("Kiểm tra mã xác nhận", "Vui lòng nhập mã xác nhận đã được gửi về email!");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(newPass))
+        {
+            ShowMessageBox("Lỗi mật khẩu", "Vui lòng nhập mật khẩu mới!");
+            return;
+        }
+
+        if (newPass.Length < 6)
+        {
+            ShowMessageBox("Lỗi mật khẩu", "Mật khẩu mới phải có tối thiểu 6 ký tự!");
+            return;
+        }
+
+        if (confirmPasswordInput != null && newPass != confirmPass)
+        {
+            ShowMessageBox("Lỗi mật khẩu", "Mật khẩu xác nhận không khớp với mật khẩu mới!");
+            return;
+        }
+
+        SetSubmitting(true);
+        if (errorText != null) errorText.text = "Đang xác thực mã và đổi mật khẩu...";
+
+        AuthManager.Instance.ResetPassword(email, code, newPass,
+            (successMsg) =>
+            {
+                SetSubmitting(false);
+                hasSentCodeForCurrentEmail = false;
+                lastSentEmail = "";
+                forgotCooldownTimer = 0f;
+                UpdateSendForgotButtonState();
+                ClearAllInputs();
+
+                string msg = !string.IsNullOrEmpty(successMsg) ? successMsg : "Mã xác nhận hợp lệ. Đổi mật khẩu thành công!";
+                ShowMessageBox("Thành công", msg, loginFormGroup);
+                if (errorText != null) errorText.text = "";
+            },
+            (error) =>
+            {
+                SetSubmitting(false);
+                string verifyMsg = string.IsNullOrEmpty(error)
+                    ? "Mã xác nhận không đúng hoặc đã hết hạn!"
+                    : error;
+                ShowMessageBox("Xác nhận thất bại", verifyMsg);
+                if (errorText != null) errorText.text = "";
+            });
+    }
+
+    // ==================== CÁCH ĐỌC INPUT ====================
+    private string ReadInputValue(TMP_InputField field)
+    {
+        if (field == null) return "";
+        field.ForceLabelUpdate();
+        return field.text ?? "";
+    }
+
+    // ==================== CHUYỂN FORM ====================
+    public void SwitchToRegister()
+    {
+        if (isSubmitting) return;
+        pendingNextPanel = null;
+        HideMessageBoxImmediate();
+        ShowOnlyPanel(registerFormGroup);
+        if (loginEmailInput != null) loginEmailInput.text = "";
+        if (loginPasswordInput != null) loginPasswordInput.text = "";
+        if (errorText != null) errorText.text = "";
+    }
+
+    public void SwitchToLogin()
+    {
+        if (isSubmitting) return;
+        localLoginFailCount = 0;
+        pendingNextPanel = null;
+        HideMessageBoxImmediate();
+        ShowOnlyPanel(loginFormGroup);
+        ClearAllInputs();
+        if (errorText != null) errorText.text = "";
+    }
+
+    public void SwitchToForgotPassword()
+    {
+        if (isSubmitting) return;
+        pendingNextPanel = null;
+        HideMessageBoxImmediate();
+        ShowOnlyPanel(forgotPasswordGroup);
+        UpdateSendForgotButtonState();
+        if (errorText != null) errorText.text = "";
+    }
+
+    public void SwitchToResetPassword()
+    {
+        pendingNextPanel = null;
+        HideMessageBoxImmediate();
+        ShowOnlyPanel(resetPasswordGroup);
+        ClearResetInputs();
+        if (errorText != null) errorText.text = "";
+    }
+
+    // ==================== MESSAGE BOX & PANEL TIẾP THEO ====================
+    public void ShowMessageBox(string title, string content, GameObject nextPanel = null)
+    {
+        if (messageBoxPanel == null) return;
+
+        pendingNextPanel = nextPanel;
+
+        // Đưa tất cả panel (kể cả nextPanel) về trạng thái ẩn, sortingOrder = 0 trong lúc MessageBox mở
+        SetPanelHiddenState(loginFormGroup);
+        SetPanelHiddenState(registerFormGroup);
+        SetPanelHiddenState(forgotPasswordGroup);
+        SetPanelHiddenState(resetPasswordGroup);
+
+        // Bật MessageBox ở sortingOrder = 1
+        messageBoxPanel.SetActive(true);
+        messageBoxPanel.transform.SetAsLastSibling();
+
+        if (messageBoxText != null)
+            messageBoxText.text = string.IsNullOrEmpty(title) ? content : $"{title}\n{content}";
+
+        foreach (var c in messageBoxPanel.GetComponentsInChildren<Canvas>(true))
+        {
+            c.enabled = true;
+            c.overrideSorting = true;
+            c.sortingOrder = 1;
+        }
+
+        foreach (var cg in messageBoxPanel.GetComponentsInChildren<CanvasGroup>(true))
+        {
+            cg.alpha = 1f;
+            cg.interactable = true;
+            cg.blocksRaycasts = true;
+        }
+    }
+
+    public void CloseMessageBox()
+    {
+        HideMessageBoxImmediate();
+
+        // Chỉ khi bấm nút trên MessageBox thì panel tiếp theo (nextPanel) mới hiện lên
+        if (pendingNextPanel != null)
+        {
+            ShowOnlyPanel(pendingNextPanel);
+            pendingNextPanel = null;
+        }
+    }
+
+    private void HideMessageBoxImmediate()
+    {
+        if (messageBoxPanel == null) return;
+
+        foreach (var cg in messageBoxPanel.GetComponentsInChildren<CanvasGroup>(true))
+        {
+            cg.alpha = 0f;
+            cg.interactable = false;
+            cg.blocksRaycasts = false;
+        }
+
+        foreach (var c in messageBoxPanel.GetComponentsInChildren<Canvas>(true))
+        {
+            c.overrideSorting = true;
+            c.sortingOrder = 0;
+        }
+
+        messageBoxPanel.SetActive(false);
+    }
+
+    private void ShowOnlyPanel(GameObject targetPanel)
+    {
+        SetPanelVisibility(loginFormGroup, targetPanel == loginFormGroup);
+        SetPanelVisibility(registerFormGroup, targetPanel == registerFormGroup);
+        SetPanelVisibility(forgotPasswordGroup, targetPanel == forgotPasswordGroup);
+        SetPanelVisibility(resetPasswordGroup, targetPanel == resetPasswordGroup);
+    }
+
+    private void SetPanelHiddenState(GameObject panel)
+    {
+        if (panel == null) return;
+
+        Canvas canvas = panel.GetComponent<Canvas>();
+        if (canvas != null)
+        {
+            canvas.overrideSorting = true;
+            canvas.sortingOrder = 0;
+            canvas.enabled = false;
+        }
+
+        CanvasGroup cg = panel.GetComponent<CanvasGroup>();
+        if (cg != null)
+        {
+            cg.alpha = 0f;
+            cg.interactable = false;
+            cg.blocksRaycasts = false;
+        }
+
+        panel.SetActive(false);
+    }
+
+    private void SetPanelVisibility(GameObject panel, bool isVisible)
+    {
+        if (panel == null) return;
+
+        Canvas canvas = panel.GetComponent<Canvas>();
+        if (canvas != null)
+        {
+            canvas.overrideSorting = true;
+            canvas.sortingOrder = 0;
+            canvas.enabled = isVisible;
+        }
+
+        CanvasGroup cg = panel.GetComponent<CanvasGroup>();
+        if (cg != null)
+        {
+            cg.alpha = isVisible ? 1f : 0f;
+            cg.interactable = isVisible;
+            cg.blocksRaycasts = isVisible;
+        }
+
+        panel.SetActive(isVisible);
+    }
+
+    // ==================== HÀM HỖ TRỢ ====================
+    private void UpdateSendForgotButtonState()
+    {
+        if (sendForgotPasswordButton == null) return;
+        sendForgotPasswordButton.interactable = !isSubmitting && forgotCooldownTimer <= 0f;
+    }
+
+    private void SetSubmitting(bool submitting)
+    {
+        isSubmitting = submitting;
+        SetActionButtonsInteractable(!submitting);
+    }
+
+    private void SetActionButtonsInteractable(bool interactable)
+    {
+        if (loginButton != null) loginButton.interactable = interactable;
+        if (registerButton != null) registerButton.interactable = interactable;
+        if (confirmResetPasswordButton != null) confirmResetPasswordButton.interactable = interactable;
+
+        if (sendForgotPasswordButton != null)
+            sendForgotPasswordButton.interactable = interactable && forgotCooldownTimer <= 0f;
+    }
+
+    private void ClearRegisterInputs()
+    {
+        if (registerEmailInput != null) registerEmailInput.text = "";
+        if (registerPasswordInput != null) registerPasswordInput.text = "";
+        if (registerUsernameInput != null) registerUsernameInput.text = "";
+    }
+
+    private void ClearResetInputs()
+    {
+        if (resetCodeInput != null) resetCodeInput.text = "";
+        if (newPasswordInput != null) newPasswordInput.text = "";
+        if (confirmPasswordInput != null) confirmPasswordInput.text = "";
+    }
+
+    private void ClearAllInputs()
+    {
+        ClearRegisterInputs();
+        ClearResetInputs();
+        if (forgotPasswordEmailInput != null) forgotPasswordEmailInput.text = "";
+    }
+}
+
+================ origin/feature/backend-auth ================
+
+--- FILE: BackendProject/Controller/AuthController.cs ---
+using System.ComponentModel.DataAnnotations;
+using System.IdentityModel.Tokens.Jwt;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using GameBackend.Models;
+using GameBackend.Services;
+using MailKit.Net.Smtp;
+using MailKit.Security;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using MimeKit;
+
+namespace GameBackend.Controllers
+{
+    /// <summary>
+    /// Controller xử lý toàn bộ luồng xác thực người chơi:
+    /// Đăng ký, Đăng nhập (gộp JWT + Nakama + PlayFab), Đổi mật khẩu, Quên mật khẩu & Đặt lại mật khẩu.
+    /// Áp dụng Rate Limiting "AuthPolicy" để chống brute-force và spam.
+    /// </summary>
+    [EnableRateLimiting("AuthPolicy")]
+    [Route("api/[controller]")]
+    [ApiController]
+    public class AuthController : ControllerBase
+    {
+        private readonly AppDbContext _context;
+        private readonly IConfiguration _configuration;
+        private readonly IHttpClientFactory _httpClientFactory;
+        private readonly IWebHostEnvironment _env;
+        private readonly ILogger<AuthController> _logger;
+        private readonly INakamaService _nakamaService;
+
+        private static readonly TimeSpan DefaultResetTokenLifetime = TimeSpan.FromMinutes(15);
+        private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
+
+        public AuthController(
+            AppDbContext context,
+            IConfiguration configuration,
+            IHttpClientFactory httpClientFactory,
+            IWebHostEnvironment env,
+            ILogger<AuthController> logger,
+            INakamaService nakamaService)
+        {
+            _context = context;
+            _configuration = configuration;
+            _httpClientFactory = httpClientFactory;
+            _env = env;
+            _logger = logger;
+            _nakamaService = nakamaService;
+        }
+
+        private TimeSpan GetResetTokenLifetime()
+        {
+            var minutes = _configuration.GetValue<int?>("Auth:ResetTokenMinutes");
+            return (minutes.HasValue && minutes.Value > 0)
+                ? TimeSpan.FromMinutes(minutes.Value)
+                : DefaultResetTokenLifetime;
+        }
+
+        private static bool IsResetTokenExpired(User user, DateTime utcNow)
+        {
+            return string.IsNullOrWhiteSpace(user.ResetToken) ||
+                   !user.ResetTokenExpiry.HasValue ||
+                   user.ResetTokenExpiry.Value <= utcNow;
+        }
+
+        private async Task ClearResetTokenAsync(User user)
+        {
+            user.ResetToken = null;
+            user.ResetTokenExpiry = null;
+            await _context.SaveChangesAsync();
+        }
+
+        private (string? Server, int Port, string? SenderName, string? SenderEmail, string? AppPassword) GetEmailSettings()
+        {
+            // Ưu tiên nhóm key EmailSettings:*, fallback sang Smtp:* để tương thích cấu hình cũ
+            var server = _configuration["EmailSettings:SmtpServer"] ?? _configuration["Smtp:Host"];
+            var portRaw = _configuration["EmailSettings:SmtpPort"] ?? _configuration["Smtp:Port"];
+            var senderName = _configuration["EmailSettings:SenderName"] ?? _configuration["Smtp:SenderName"];
+            var senderEmail = _configuration["EmailSettings:SenderEmail"] ?? _configuration["Smtp:SenderEmail"];
+            var appPassword = _configuration["EmailSettings:AppPassword"] ?? _configuration["Smtp:Password"];
+
+            var port = int.TryParse(portRaw, out var parsedPort) ? parsedPort : 587;
+            return (server, port, senderName, senderEmail, appPassword);
+        }
+
+        private bool HasValidEmailConfig()
+        {
+            var (_, _, _, senderEmail, appPassword) = GetEmailSettings();
+
+            return !string.IsNullOrWhiteSpace(senderEmail) &&
+                   !string.IsNullOrWhiteSpace(appPassword) &&
+                   appPassword != "16_KY_TU_APP_PASSWORD_GMAIL";
+        }
+
+        // ==================== 1. API ĐĂNG KÝ ====================
+        [HttpPost("register")]
+        public async Task<IActionResult> Register([FromBody] RegisterRequest request)
+        {
+            // Chuẩn hóa Email (lowercase) và Username trước khi truy vấn AppDbContext trên PostgreSQL
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            var normalizedUsername = request.Username.Trim();
+
+            if (await _context.Users.AnyAsync(u => u.Email == normalizedEmail))
+                return Conflict(new { message = "Email đã được sử dụng!" });
+
+            if (await _context.Users.AnyAsync(u => u.Username == normalizedUsername))
+                return Conflict(new { message = "Tên người dùng đã tồn tại!" });
+
+            // Khởi tạo User mới với TokenVersion = 1 và IsActive = true
+            var user = new User
+            {
+                Id = await GenerateUniqueSixDigitIdAsync(),
+                Email = normalizedEmail,
+                Username = normalizedUsername,
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+                TokenVersion = 1,
+                IsActive = true
+            };
+
+            // Thử lại tối đa 5 lần nếu xảy ra race-condition trùng UserId 6 chữ số hoặc unique constraint
+            const int maxRetries = 5;
+            for (var attempt = 0; attempt < maxRetries; attempt++)
+            {
+                try
+                {
+                    _context.Users.Add(user);
+                    await _context.SaveChangesAsync();
+                    return Ok(new { message = "Đăng ký thành công!", userId = user.Id });
+                }
+                catch (DbUpdateException ex)
+                {
+                    _context.Entry(user).State = EntityState.Detached;
+
+                    if (await _context.Users.AnyAsync(u => u.Email == normalizedEmail))
+                        return Conflict(new { message = "Email đã được sử dụng!" });
+
+                    if (await _context.Users.AnyAsync(u => u.Username == normalizedUsername))
+                        return Conflict(new { message = "Tên người dùng đã tồn tại!" });
+
+                    _logger.LogWarning(ex, "Trùng UserId khi đăng ký ở lần thử {Attempt}", attempt + 1);
+                    user.Id = await GenerateUniqueSixDigitIdAsync();
+                }
+            }
+
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { message = "Hệ thống đang bận khi tạo tài khoản, vui lòng thử lại." });
+        }
+
+        // ==================== 2. API ĐĂNG NHẬP (GỘP LUỒNG NAKAMA & PLAYFAB) ====================
+        [HttpPost("login")]
+        public async Task<IActionResult> Login([FromBody] LoginRequest request)
+        {
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
+
+            if (user == null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
+                return Unauthorized(new { message = "Sai email hoặc mật khẩu!" });
+
+            if (!user.IsActive)
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Tài khoản đã bị vô hiệu hóa!" });
+
+            // Hỗ trợ cả PlayFab:SecretKey (chuẩn) và PlayFab:DeveloperSecretKey (legacy user-secrets)
+            var titleId = _configuration["PlayFab:TitleId"];
+            var secretKey = _configuration["PlayFab:SecretKey"] ?? _configuration["PlayFab:DeveloperSecretKey"];
+
+            if (string.IsNullOrWhiteSpace(titleId) || string.IsNullOrWhiteSpace(secretKey))
+                return StatusCode(500, new { message = "Thiếu cấu hình PlayFab TitleId hoặc SecretKey." });
+
+            // Bước A: Đồng bộ / khởi tạo tài khoản bên Nakama qua custom ID (gb_{UserId})
+            var nakamaSession = await _nakamaService.EnsureNakamaAccountAsync(user, HttpContext.RequestAborted);
+            if (nakamaSession != null &&
+                !string.IsNullOrWhiteSpace(nakamaSession.NakamaUserId) &&
+                Guid.TryParse(nakamaSession.NakamaUserId, out var parsedNakamaId) &&
+                user.NakamaUserId != parsedNakamaId)
+            {
+                user.NakamaUserId = parsedNakamaId;
+                await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            }
+
+            // Bước B: Sinh JWT nội bộ của GameBackend (kèm token_version để hỗ trợ thu hồi phiên)
+            var jwtToken = GenerateJwtToken(user);
+
+            // Bước C: Đăng nhập ServerCustomId sang PlayFab và lưu lại PlayFabId nếu chưa có
+            try
+            {
+                var client = _httpClientFactory.CreateClient("PlayFab");
+                using var playFabHttpRequest = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    $"https://{titleId}.playfabapi.com/Server/LoginWithServerCustomId");
+                playFabHttpRequest.Headers.Add("X-SecretKey", secretKey);
+                playFabHttpRequest.Content = JsonContent.Create(new
+                {
+                    ServerCustomId = $"Player_{user.Id}",
+                    CreateAccount = true
+                });
+
+                using var response = await client.SendAsync(playFabHttpRequest, HttpContext.RequestAborted);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    var error = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted);
+                    _logger.LogWarning("PlayFab LoginWithServerCustomId thất bại ({StatusCode}) cho User {UserId}: {Error}",
+                        (int)response.StatusCode, user.Id, error);
+                    return StatusCode(StatusCodes.Status502BadGateway,
+                        new { message = "Không thể kết nối dịch vụ PlayFab." });
+                }
+
+                await using var stream = await response.Content.ReadAsStreamAsync(HttpContext.RequestAborted);
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: HttpContext.RequestAborted);
+
+                if (!doc.RootElement.TryGetProperty("data", out var data))
+                {
+                    _logger.LogWarning("Phản hồi PlayFab thiếu trường 'data' cho User {UserId}", user.Id);
+                    return StatusCode(StatusCodes.Status502BadGateway,
+                        new { message = "Phản hồi từ dịch vụ PlayFab không hợp lệ." });
+                }
+
+                var playFabId = data.TryGetProperty("PlayFabId", out var pfId) ? pfId.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(playFabId) && user.PlayFabId != playFabId)
+                {
+                    user.PlayFabId = playFabId;
+                    await _context.SaveChangesAsync(HttpContext.RequestAborted);
+                }
+
+                string? entityToken = null;
+                if (data.TryGetProperty("EntityToken", out var entityTokenObj) &&
+                    entityTokenObj.TryGetProperty("EntityToken", out var entityTokenProp))
+                {
+                    entityToken = entityTokenProp.GetString();
+                }
+
+                return Ok(new
+                {
+                    token = jwtToken,
+                    userId = user.Id,
+                    username = user.Username,
+                    nakamaUserId = user.NakamaUserId?.ToString() ?? nakamaSession?.NakamaUserId,
+                    nakamaToken = nakamaSession?.Token,
+                    nakamaRefreshToken = nakamaSession?.RefreshToken,
+                    playFabId = user.PlayFabId ?? playFabId,
+                    sessionTicket = data.TryGetProperty("SessionTicket", out var ticket) ? ticket.GetString() : null,
+                    entityToken
+                });
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+            {
+                _logger.LogError(ex, "Lỗi giao tiếp PlayFab khi đăng nhập User {UserId}", user.Id);
+                return StatusCode(StatusCodes.Status502BadGateway,
+                    new { message = "Dịch vụ PlayFab tạm thời không phản hồi, vui lòng thử lại sau." });
+            }
+        }
+
+        // ==================== 3. API ĐỔI MẬT KHẨU (YÊU CẦU JWT) ====================
+        [Authorize]
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
+        {
+            var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (string.IsNullOrWhiteSpace(userId))
+                return Unauthorized(new { message = "Token không hợp lệ!" });
+
+            var user = await _context.Users.FindAsync(userId);
+            if (user == null)
+                return Unauthorized(new { message = "Tài khoản không tồn tại!" });
+
+            if (!user.IsActive)
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Tài khoản đã bị vô hiệu hóa!" });
+
+            if (!BCrypt.Net.BCrypt.Verify(request.OldPassword, user.PasswordHash))
+                return BadRequest(new { message = "Mật khẩu hiện tại không chính xác!" });
+
+            // Cập nhật hash mật khẩu mới và tăng TokenVersion để đồng bộ sang Nakama
+            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+            user.TokenVersion += 1;
+            await _context.SaveChangesAsync(HttpContext.RequestAborted);
+
+            await _nakamaService.SyncAccountStatusAsync(
+                user.Id,
+                user.NakamaUserId?.ToString(),
+                user.IsActive,
+                user.TokenVersion,
+                HttpContext.RequestAborted);
+
+            return Ok(new { message = "Đổi mật khẩu thành công!" });
+        }
+
+        // ==================== 4. API QUÊN MẬT KHẨU (GỬI MAILKIT) ====================
+        [HttpPost("forgot-password")]
+        public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request)
+        {
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
+
+            // Không tiết lộ sự tồn tại hay trạng thái khóa của email cho client
+            if (user == null || !user.IsActive)
+                return Ok(new { message = "Nếu email tồn tại, mã khôi phục đã được gửi!" });
+
+            var now = DateTime.UtcNow;
+            var lifetime = GetResetTokenLifetime();
+
+            // Dọn token cũ nếu đã quá hạn
+            if (!string.IsNullOrEmpty(user.ResetToken) && IsResetTokenExpired(user, now))
+            {
+                await ClearResetTokenAsync(user);
+            }
+
+            // Chặn gửi trùng trong khoảng thời gian cooldown 60s khi token vẫn còn hiệu lực
+            if (!string.IsNullOrEmpty(user.ResetToken) &&
+                user.ResetTokenExpiry.HasValue &&
+                user.ResetTokenExpiry.Value > now &&
+                user.ResetTokenExpiry.Value > now.Add(lifetime - ResendCooldown))
+            {
+                return Ok(new { message = "Mã khôi phục đã được gửi trước đó. Vui lòng kiểm tra hộp thư hoặc thử lại sau 1 phút!" });
+            }
+
+            var newToken = RandomNumberGenerator.GetInt32(100_000, 1_000_000).ToString("D6");
+            var expiresAt = now.Add(lifetime);
+
+            user.ResetToken = newToken;
+            user.ResetTokenExpiry = expiresAt;
+            await _context.SaveChangesAsync();
+
+            if (HasValidEmailConfig())
+            {
+                try
+                {
+                    await SendResetEmailAsync(user.Email, user.ResetToken, (int)lifetime.TotalMinutes, HttpContext.RequestAborted);
+                    return Ok(new
+                    {
+                        message = "Nếu email tồn tại, mã khôi phục đã được gửi!",
+                        expiresAtUtc = expiresAt
+                    });
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Gửi email khôi phục mật khẩu thất bại tới {Email}", user.Email);
+                    return StatusCode(StatusCodes.Status502BadGateway,
+                        new { message = "Không thể gửi email khôi phục lúc này, vui lòng thử lại sau." });
+                }
+            }
+
+            if (_env.IsDevelopment())
+            {
+                return Ok(new
+                {
+                    message = "Chế độ Dev: Chưa cấu hình SMTP, dùng mã bên dưới để test.",
+                    devToken = user.ResetToken,
+                    expiresAtUtc = expiresAt
+                });
+            }
+
+            return StatusCode(500, new { message = "Dịch vụ gửi email chưa được cấu hình trên server." });
+        }
+
+        // ==================== 5. API ĐẶT LẠI MẬT KHẨU ====================
+        [HttpPost("reset-password")]
+        public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
+        {
+            var normalizedToken = request.Token.Trim();
+            if (string.IsNullOrWhiteSpace(normalizedToken))
+                return BadRequest(new { message = "Vui lòng nhập mã xác nhận!" });
+
+            // Bắt buộc tra cứu theo Email + Token để tránh trùng mã OTP 6 chữ số giữa các tài khoản
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            var now = DateTime.UtcNow;
+
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
+
+            if (user == null || !user.IsActive || string.IsNullOrWhiteSpace(user.ResetToken))
+                return BadRequest(new { message = "Mã xác nhận không hợp lệ hoặc đã hết hạn!" });
+
+            // Kiểm tra hết hạn trước và xóa token hết hạn khỏi DB
+            if (IsResetTokenExpired(user, now))
+            {
+                await ClearResetTokenAsync(user);
+                return BadRequest(new { message = "Mã xác nhận đã hết hạn! Vui lòng yêu cầu gửi lại mã mới." });
+            }
+
+            if (!string.Equals(user.ResetToken.Trim(), normalizedToken, StringComparison.Ordinal))
+                return BadRequest(new { message = "Mã xác nhận không chính xác!" });
+
+            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+            user.ResetToken = null;
+            user.ResetTokenExpiry = null;
+            user.TokenVersion += 1;
+            await _context.SaveChangesAsync(HttpContext.RequestAborted);
+
+            await _nakamaService.SyncAccountStatusAsync(
+                user.Id,
+                user.NakamaUserId?.ToString(),
+                user.IsActive,
+                user.TokenVersion,
+                HttpContext.RequestAborted);
+
+            return Ok(new { message = "Đổi mật khẩu thành công!" });
+        }
+
+        // ==================== HÀM PHỤ TRỢ: SINH ID 6 CHỮ SỐ, TẠO JWT & GỬI EMAIL ====================
+        private async Task<string> GenerateUniqueSixDigitIdAsync()
+        {
+            while (true)
+            {
+                var candidate = RandomNumberGenerator.GetInt32(100_000, 1_000_000).ToString("D6");
+                var exists = await _context.Users.AnyAsync(u => u.Id == candidate);
+                if (!exists)
+                    return candidate;
+            }
+        }
+
+        private string GenerateJwtToken(User user)
+        {
+            var jwtKey = _configuration["Jwt:Key"] ?? throw new InvalidOperationException("Thiếu Jwt:Key");
+            var jwtIssuer = _configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("Thiếu Jwt:Issuer");
+            var jwtAudience = _configuration["Jwt:Audience"] ?? throw new InvalidOperationException("Thiếu Jwt:Audience");
+
+            var tokenHandler = new JwtSecurityTokenHandler();
+            var key = Encoding.UTF8.GetBytes(jwtKey);
+
+            var tokenDescriptor = new SecurityTokenDescriptor
+            {
+                Subject = new ClaimsIdentity(new[]
+                {
+                    new Claim(ClaimTypes.NameIdentifier, user.Id),
+                    new Claim(ClaimTypes.Email, user.Email),
+                    new Claim(ClaimTypes.Name, user.Username),
+                    new Claim("token_version", user.TokenVersion.ToString())
+                }),
+                Expires = DateTime.UtcNow.AddHours(2),
+                Issuer = jwtIssuer,
+                Audience = jwtAudience,
+                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
+            };
+
+            var token = tokenHandler.CreateToken(tokenDescriptor);
+            return tokenHandler.WriteToken(token);
+        }
+
+        private async Task SendResetEmailAsync(string toEmail, string resetToken, int expireMinutes, CancellationToken ct)
+        {
+            var (smtpServer, smtpPort, senderName, senderEmail, appPassword) = GetEmailSettings();
+
+            if (string.IsNullOrWhiteSpace(senderName))
+                senderName = "Game Support";
+
+            if (string.IsNullOrWhiteSpace(senderEmail))
+                throw new InvalidOperationException("Thiếu cấu hình EmailSettings:SenderEmail");
+
+            if (string.IsNullOrWhiteSpace(appPassword))
+                throw new InvalidOperationException("Thiếu cấu hình EmailSettings:AppPassword");
+
+            if (string.IsNullOrWhiteSpace(smtpServer))
+                smtpServer = "smtp.gmail.com";
+
+            var email = new MimeMessage();
+            email.From.Add(new MailboxAddress(senderName, senderEmail));
+            email.To.Add(MailboxAddress.Parse(toEmail));
+            email.Subject = "Mã khôi phục mật khẩu tài khoản Game";
+            email.Body = new TextPart("html")
+            {
+                Text = $@"
+                    <h3>Yêu cầu đặt lại mật khẩu</h3>
+                    <p>Mã xác nhận của bạn là: <b>{resetToken}</b></p>
+                    <p>Mã có hiệu lực trong {expireMinutes} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.</p>"
+            };
+
+            // Đặt Timeout 10 giây tránh treo worker Kestrel/Nginx nếu SMTP bị chặn cổng 587
+            using var smtp = new SmtpClient { Timeout = 10_000 };
+            await smtp.ConnectAsync(smtpServer, smtpPort, SecureSocketOptions.StartTls, ct);
+            await smtp.AuthenticateAsync(senderEmail, appPassword, ct);
+            await smtp.SendAsync(email, ct);
+            await smtp.DisconnectAsync(true, ct);
+        }
+    }
+
+    // ==================== DTOs CÓ VALIDATION ====================
+    public class RegisterRequest
+    {
+        [Required][EmailAddress][MaxLength(256)] public string Email { get; set; } = string.Empty;
+        [Required][MinLength(3)][MaxLength(100)] public string Username { get; set; } = string.Empty;
+        [Required][MinLength(6)][MaxLength(72)] public string Password { get; set; } = string.Empty;
+    }
+
+    public class LoginRequest
+    {
+        [Required][EmailAddress][MaxLength(256)] public string Email { get; set; } = string.Empty;
+        [Required][MaxLength(72)] public string Password { get; set; } = string.Empty;
+    }
+
+    public class ChangePasswordRequest
+    {
+        [Required][MaxLength(72)] public string OldPassword { get; set; } = string.Empty;
+        [Required][MinLength(6)][MaxLength(72)] public string NewPassword { get; set; } = string.Empty;
+    }
+
+    public class ForgotPasswordRequest
+    {
+        [Required][EmailAddress][MaxLength(256)] public string Email { get; set; } = string.Empty;
+    }
+
+    public class ResetPasswordRequest
+    {
+        [Required][EmailAddress][MaxLength(256)] public string Email { get; set; } = string.Empty;
+        [Required][MaxLength(32)] public string Token { get; set; } = string.Empty;
+        [Required][MinLength(6)][MaxLength(72)] public string NewPassword { get; set; } = string.Empty;
+    }
+}
+
+--- FILE: BackendProject/Controller/InternalSyncController.cs ---
+using System.Reflection;
+using GameBackend;
+using GameBackend.Security;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BackendProject.Controller;
+
+/// <summary>
+/// Controller nội bộ phục vụ giao tiếp Server-to-Server từ Nakama (sync_bridge.lua) sang GameBackend.
+/// Toàn bộ endpoint được bảo vệ bởi [InternalServerKey] kiểm tra header X-Server-Key khớp với Nakama:InternalSyncKey.
+/// </summary>
+[ApiController]
+[Route("api/internal/sync")]
+[InternalServerKey]
+public class InternalSyncController : ControllerBase
+{
+    private readonly AppDbContext _dbContext;
+    private readonly ILogger<InternalSyncController> _logger;
+
+    public InternalSyncController(AppDbContext dbContext, ILogger<InternalSyncController> logger)
+    {
+        _dbContext = dbContext;
+        _logger = logger;
+    }
+
+    public sealed class VerifyAccountRequest
+    {
+        public string? NakamaUserId { get; set; }
+    }
+
+    public sealed class MatchPlayerResultDto
+    {
+        public string? NakamaUserId { get; set; }
+        public string? UserId { get; set; }
+        public int Score { get; set; }
+        public int Kills { get; set; }
+        public int Deaths { get; set; }
+        public bool IsWinner { get; set; }
+    }
+
+    public sealed class MatchResultRequest
+    {
+        public string? IdempotencyKey { get; set; }
+        public string? MatchId { get; set; }
+        public List<MatchPlayerResultDto>? Players { get; set; }
+    }
+
+    /// <summary>
+    /// Nakama RPC 'pull_account_from_server' gọi endpoint này để đối chiếu trạng thái tài khoản chuẩn từ PostgreSQL (Users).
+    /// </summary>
+    [HttpPost("verify-account")]
+    public async Task<IActionResult> VerifyAccount([FromBody] VerifyAccountRequest? request, CancellationToken cancellationToken)
+    {
+        var rawId = request?.NakamaUserId?.Trim();
+        if (string.IsNullOrWhiteSpace(rawId) || !Guid.TryParse(rawId, out var nakamaGuid))
+        {
+            return BadRequest(new { message = "Invalid or missing nakamaUserId" });
+        }
+
+        var user = await _dbContext.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.NakamaUserId == nakamaGuid, cancellationToken);
+
+        if (user is null)
+        {
+            _logger.LogWarning("VerifyAccount: Không tìm thấy user với NakamaUserId={NakamaUserId}", nakamaGuid);
+            return NotFound(new { message = $"Account not found for NakamaUserId '{nakamaGuid}'" });
+        }
+
+        var backendUserId = ResolveUserKeyValue(user);
+
+        return Ok(new
+        {
+            userId = backendUserId,
+            gameBackendUserId = backendUserId,
+            nakamaUserId = user.NakamaUserId?.ToString(),
+            username = user.Username,
+            isActive = user.IsActive,
+            tokenVersion = user.TokenVersion,
+            syncedAtUtc = DateTime.UtcNow.ToString("O")
+        });
+    }
+
+    /// <summary>
+    /// Nakama RPC 'submit_match_to_server' đẩy kết quả trận đấu về GameBackend kèm IdempotencyKey chống ghi trùng.
+    /// </summary>
+    [HttpPost("match-result")]
+    public IActionResult SubmitMatchResult([FromBody] MatchResultRequest? request)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.MatchId))
+        {
+            return BadRequest(new { message = "Missing matchId" });
+        }
+
+        var idempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+            ? $"match_{request.MatchId}"
+            : request.IdempotencyKey.Trim();
+
+        var players = request.Players ?? new List<MatchPlayerResultDto>();
+
+        _logger.LogInformation(
+            "SubmitMatchResult: MatchId={MatchId}, IdempotencyKey={IdempotencyKey}, PlayersCount={Count}",
+            request.MatchId, idempotencyKey, players.Count);
+
+        return Ok(new
+        {
+            accepted = true,
+            idempotencyKey,
+            matchId = request.MatchId,
+            players
+        });
+    }
+
+    private static string ResolveUserKeyValue(object user)
+    {
+        var type = user.GetType();
+        foreach (var candidate in new[] { "Id", "UserId", "AccountId" })
+        {
+            var prop = type.GetProperty(candidate, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            var val = prop?.GetValue(user);
+            if (val is not null)
+            {
+                return val.ToString() ?? string.Empty;
+            }
+        }
+
+        return string.Empty;
+    }
+}
+
+--- FILE: BackendProject/Data/GameDbcontext.cs ---
+using GameBackend.Models;
+using Microsoft.EntityFrameworkCore;
+using GameMatch = GameBackend.Models.Match;
+using MatchEntityBuilder = Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<GameBackend.Models.Match>;
+
+namespace GameBackend.Data;
+
+/// <summary>
+/// DbContext quản lý dữ liệu gameplay (trận đấu, bảng xếp hạng mùa giải, kênh chat và tin nhắn).
+/// Dùng chung database PostgreSQL 'gameauthdb' (container fps-nakama-postgres, port 5433) với AppDbContext
+/// để tách biệt ranh giới nghiệp vụ Auth và GameHub nhưng vẫn dùng chung một kết nối vật lý.
+/// </summary>
+public class GameDbContext : DbContext
+{
+    public GameDbContext(DbContextOptions<GameDbContext> options) : base(options)
+    {
+    }
+
+    public DbSet<GameMatch> Matches => Set<GameMatch>();
+    public DbSet<MatchParticipant> MatchParticipants => Set<MatchParticipant>();
+    public DbSet<Season> Seasons => Set<Season>();
+    public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
+    public DbSet<ChatChannel> ChatChannels => Set<ChatChannel>();
+    public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        // Bảng Matches: dùng gen_random_uuid() và NOW() chuẩn PostgreSQL 16 (thay thế NEWSEQUENTIALID/SYSUTCDATETIME của SQL Server)
+        modelBuilder.Entity<GameMatch>((MatchEntityBuilder entity) =>
+        {
+            entity.HasKey(m => m.MatchId);
+            entity.Property(m => m.MatchId).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(m => m.ExternalMatchId).HasMaxLength(64);
+            entity.Property(m => m.GameMode).HasMaxLength(32).IsRequired();
+            entity.Property(m => m.MapName).HasMaxLength(64).IsRequired();
+            entity.Property(m => m.Status).HasMaxLength(20).HasDefaultValue(MatchStatuses.Pending).IsRequired();
+            entity.Property(m => m.StartedAt).HasDefaultValueSql("NOW()");
+            // PostgreSQL yêu cầu dấu ngoặc kép "..." cho tên cột phân biệt hoa/thường trong partial index filter
+            entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("\"ExternalMatchId\" IS NOT NULL");
+            entity.HasIndex(m => new { m.Status, m.StartedAt });
+        });
+
+        // Bảng MatchParticipants: lưu chỉ số từng người chơi trong một trận đấu (Unique theo cặp MatchId + UserId)
+        modelBuilder.Entity<MatchParticipant>(entity =>
+        {
+            entity.HasKey(p => p.MatchParticipantId);
+            entity.Property(p => p.Team).HasMaxLength(16).HasDefaultValue("Solo").IsRequired();
+            entity.Property(p => p.JoinedAt).HasDefaultValueSql("NOW()");
+            entity.HasOne(p => p.Match)
+                  .WithMany(m => m.Participants)
+                  .HasForeignKey(p => p.MatchId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(p => new { p.MatchId, p.UserId }).IsUnique();
+            entity.HasIndex(p => p.UserId);
+        });
+
+        // Bảng Seasons: định nghĩa các mùa giải xếp hạng
+        modelBuilder.Entity<Season>(entity =>
+        {
+            entity.HasKey(s => s.SeasonId);
+            entity.Property(s => s.Name).HasMaxLength(64).IsRequired();
+            entity.Property(s => s.StartAt).HasDefaultValueSql("NOW()");
+            entity.Property(s => s.IsActive).HasDefaultValue(true);
+        });
+
+        // Bảng PlayerRatings: khóa chính tổng hợp (UserId, SeasonId, QueueType) và index giảm dần theo Rating để query top leaderboard
+        modelBuilder.Entity<PlayerRating>(entity =>
+        {
+            entity.HasKey(r => new { r.UserId, r.SeasonId, r.QueueType });
+            entity.Property(r => r.QueueType).HasMaxLength(32).IsRequired();
+            entity.Property(r => r.Rating).HasDefaultValue(1000);
+            entity.Property(r => r.UpdatedAt).HasDefaultValueSql("NOW()");
+            entity.HasOne(r => r.Season)
+                  .WithMany(s => s.PlayerRatings)
+                  .HasForeignKey(r => r.SeasonId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(r => new { r.SeasonId, r.QueueType, r.Rating })
+                  .IsDescending(false, false, true);
+        });
+
+        // Bảng ChatChannels: phân loại kênh chat (Global, Match, Team, Whisper...)
+        modelBuilder.Entity<ChatChannel>(entity =>
+        {
+            entity.HasKey(c => c.ChannelId);
+            entity.Property(c => c.ChannelId).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(c => c.ChannelType).HasMaxLength(20).IsRequired();
+            entity.Property(c => c.ReferenceId).HasMaxLength(64);
+            entity.Property(c => c.CreatedAt).HasDefaultValueSql("NOW()");
+            entity.HasIndex(c => new { c.ChannelType, c.ReferenceId });
+        });
+
+        // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt để lấy tin nhắn mới nhất
+        modelBuilder.Entity<ChatMessage>(entity =>
+        {
+            entity.HasKey(msg => msg.MessageId);
+            entity.Property(msg => msg.Content).HasMaxLength(1000).IsRequired();
+            entity.Property(msg => msg.CreatedAt).HasDefaultValueSql("NOW()");
+            entity.HasOne(msg => msg.Channel)
+                  .WithMany(c => c.Messages)
+                  .HasForeignKey(msg => msg.ChannelId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(msg => new { msg.ChannelId, msg.CreatedAt })
+                  .IsDescending(false, true);
+            entity.HasIndex(msg => msg.SenderUserId);
+        });
+    }
+}
+
+--- FILE: BackendProject/Model/AppDbContext.cs ---
+using GameBackend.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace GameBackend;
+
+/// <summary>
+/// DbContext quản lý xác thực tài khoản và liên kết định danh (PlayFab, Nakama).
+/// Dùng chung database PostgreSQL 'gameauthdb' (container fps-nakama-postgres, port 5433) với GameDbContext
+/// nhưng tách riêng migration tại thư mục Migrations/App để độc lập với schema gameplay.
+/// </summary>
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    {
+    }
+
+    public DbSet<User> Users => Set<User>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<User>(entity =>
+        {
+            entity.ToTable("Users");
+            entity.HasKey(u => u.Id);
+
+            // Ánh xạ property Id (mã 6 chữ số dạng chuỗi) sang cột UserId trong PostgreSQL
+            entity.Property(u => u.Id)
+                .HasColumnName("UserId")
+                .HasMaxLength(16)
+                .IsRequired();
+
+            entity.Property(u => u.Email)
+                .HasMaxLength(256)
+                .IsRequired();
+
+            entity.Property(u => u.Username)
+                .HasMaxLength(100)
+                .IsRequired();
+
+            entity.Property(u => u.PasswordHash)
+                .IsRequired();
+
+            entity.Property(u => u.PlayFabId)
+                .HasMaxLength(32);
+
+            // UUID người dùng bên Nakama được đồng bộ sau khi đăng nhập thành công
+            entity.Property(u => u.NakamaUserId);
+
+            entity.Property(u => u.RefreshTokenHash)
+                .HasMaxLength(256);
+
+            entity.Property(u => u.RefreshTokenExpiresAt);
+
+            entity.Property(u => u.ResetToken)
+                .HasMaxLength(32);
+
+            // Giữ tên cột ResetTokenExpiresAt nhất quán với schema hiện có
+            entity.Property(u => u.ResetTokenExpiry)
+                .HasColumnName("ResetTokenExpiresAt");
+
+            // Dùng ValueGeneratedNever để EF Core luôn gửi giá trị từ ứng dụng, tránh ghi đè ngoài ý muốn bởi sentinel của bool/int
+            entity.Property(u => u.TokenVersion)
+                .HasDefaultValue(1)
+                .ValueGeneratedNever()
+                .IsRequired();
+
+            entity.Property(u => u.IsActive)
+                .HasDefaultValue(true)
+                .ValueGeneratedNever()
+                .IsRequired();
+
+            // Ràng buộc duy nhất cho Email và Username để chống đăng ký trùng ở mức DB
+            entity.HasIndex(u => u.Email)
+                .IsUnique();
+
+            entity.HasIndex(u => u.Username)
+                .IsUnique();
+        });
+    }
+}
+
+--- FILE: BackendProject/Model/User.cs ---
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+
+namespace GameBackend.Models;
+
+[Table("Users")]
+public class User
+{
+    [Key]
+    [Column("UserId")]
+    public string Id { get; set; } = string.Empty;
+
+    public string Username { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string PasswordHash { get; set; } = string.Empty;
+    public string? PlayFabId { get; set; }
+    public Guid? NakamaUserId { get; set; }
+    public string? RefreshTokenHash { get; set; }
+    public DateTime? RefreshTokenExpiresAt { get; set; }
+    public string? ResetToken { get; set; }
+
+    [Column("ResetTokenExpiresAt")]
+    public DateTime? ResetTokenExpiry { get; set; }
+
+    public int TokenVersion { get; set; } = 1;
+    public bool IsActive { get; set; } = true;
+}
+
+--- FILE: BackendProject/Services/NakamaServices.cs ---
+using System.IdentityModel.Tokens.Jwt;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using GameBackend.Configuration;
+using GameBackend.Models;
+using Microsoft.Extensions.Options;
+
+namespace GameBackend.Services;
+
+/// <summary>
+/// Service giao tiếp từ GameBackend sang Nakama HTTP API:
+/// 1) EnsureNakamaAccountAsync: xác thực / tạo tài khoản Nakama qua Custom ID (gb_{UserId}) bằng ServerKey.
+/// 2) SyncAccountStatusAsync: đẩy trạng thái IsActive/TokenVersion sang RPC sync_account_status bằng HttpKey.
+/// </summary>
+public sealed class NakamaService : INakamaService
+{
+    public const string HttpClientName = "Nakama";
+
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly NakamaOptions _options;
+    private readonly ILogger<NakamaService> _logger;
+
+    public NakamaService(
+        IHttpClientFactory httpClientFactory,
+        IOptions<NakamaOptions> options,
+        ILogger<NakamaService> logger)
+    {
+        _httpClientFactory = httpClientFactory;
+        _options = options.Value;
+        _logger = logger;
+    }
+
+    public async Task<NakamaSessionResult?> EnsureNakamaAccountAsync(User user, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.ServerKey))
+        {
+            _logger.LogWarning("Bỏ qua đồng bộ Nakama do thiếu Nakama:BaseUrl hoặc Nakama:ServerKey.");
+            return null;
+        }
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient(HttpClientName);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"/v2/account/authenticate/custom?create=true&username={Uri.EscapeDataString(user.Username)}");
+
+            // Nakama REST API authenticate dùng Basic Auth với username = ServerKey và password rỗng
+            var basicCredentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_options.ServerKey}:"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicCredentials);
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                id = $"gb_{user.Id}",
+                vars = new Dictionary<string, string>
+                {
+                    ["game_backend_user_id"] = user.Id,
+                    ["token_version"] = user.TokenVersion.ToString()
+                }
+            });
+            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+
+            using var response = await client.SendAsync(request, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Nakama authenticate thất bại ({StatusCode}) cho User {UserId}: {Body}",
+                    (int)response.StatusCode, user.Id, body);
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+
+            var token = root.TryGetProperty("token", out var tokenProp) ? tokenProp.GetString() : null;
+            var refreshToken = root.TryGetProperty("refresh_token", out var refProp) ? refProp.GetString() : null;
+
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                _logger.LogWarning("Phản hồi Nakama thiếu token cho User {UserId}", user.Id);
+                return null;
+            }
+
+            // Trích xuất claim "uid" (UUID người dùng trên Nakama) từ token trả về
+            var nakamaUserId = ExtractUserIdFromNakamaJwt(token) ?? user.NakamaUserId?.ToString();
+            if (string.IsNullOrWhiteSpace(nakamaUserId))
+            {
+                _logger.LogWarning("Không trích xuất được NakamaUserId từ token cho User {UserId}", user.Id);
+                return null;
+            }
+
+            return new NakamaSessionResult(nakamaUserId, token, refreshToken ?? string.Empty);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogError(ex, "Lỗi kết nối/parse JSON từ Nakama khi đăng nhập User {UserId}", user.Id);
+            return null;
+        }
+    }
+
+    public async Task<bool> SyncAccountStatusAsync(
+        string userId,
+        string? nakamaUserId,
+        bool isActive,
+        int tokenVersion,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(nakamaUserId))
+        {
+            _logger.LogInformation("User {UserId} chưa có NakamaUserId, bỏ qua RPC sync_account_status.", userId);
+            return false;
+        }
+
+        var result = await CallRpcAsync("sync_account_status", new
+        {
+            userId,
+            nakamaUserId,
+            isActive,
+            tokenVersion,
+            syncedAtUtc = DateTime.UtcNow
+        }, ct);
+
+        return result != null;
+    }
+
+    public async Task<string?> CallRpcAsync(string rpcId, object payload, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.HttpKey))
+        {
+            _logger.LogWarning("Thiếu BaseUrl hoặc HttpKey để gọi Nakama RPC {RpcId}.", rpcId);
+            return null;
+        }
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient(HttpClientName);
+            var url = $"/v2/rpc/{Uri.EscapeDataString(rpcId)}?http_key={Uri.EscapeDataString(_options.HttpKey)}";
+
+            // Nakama HTTP RPC nhận payload dạng JSON string bọc 2 lớp để Lua runtime decode_payload() đọc ổn định
+            var innerJson = JsonSerializer.Serialize(payload);
+            var wrappedJson = JsonSerializer.Serialize(innerJson);
+
+            using var content = new StringContent(wrappedJson, Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(url, content, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Gọi Nakama RPC {RpcId} thất bại ({StatusCode}): {Body}",
+                    rpcId, (int)response.StatusCode, body);
+                return null;
+            }
+
+            return body;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            _logger.LogError(ex, "Lỗi mạng/timeout khi gọi Nakama RPC {RpcId}.", rpcId);
+            return null;
+        }
+    }
+
+    private static string? ExtractUserIdFromNakamaJwt(string jwt)
+    {
+        try
+        {
+            var handler = new JwtSecurityTokenHandler();
+            if (!handler.CanReadToken(jwt))
+                return null;
+
+            var parsed = handler.ReadJwtToken(jwt);
+            return parsed.Claims.FirstOrDefault(c => c.Type == "uid")?.Value;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

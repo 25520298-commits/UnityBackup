@@ -40,8 +40,8 @@ public class Shooting : MonoBehaviour
     
     [Header("UI Ammo Settings")]
     public TextMeshProUGUI ammoText; 
-    public Image ammoIcon;              // THÊM DÒNG NÀY: Kéo Image icon viên đạn vào
-    public CanvasGroup ammoCanvasGroup; // Kéo Canvas Group chung vào
+    public Image ammoIcon;              
+    public CanvasGroup ammoCanvasGroup; 
 
     [Header("Firing Settings")]
     public bool canFire = true;
@@ -102,7 +102,9 @@ public class Shooting : MonoBehaviour
 
     void HandleFiring()
     {
+        // 1. Không bắn nếu Menu đang mở
         if (gameManager != null && gameManager.isMenuOpen) return;
+        // 2. Không bắn nếu đang thay đạn
         if (isReloading) return;
 
         if (Input.GetMouseButton(0) && canFire && !isBursting)
@@ -196,20 +198,14 @@ public class Shooting : MonoBehaviour
         currentSpread = Mathf.Min(currentSpread + spreadIncreasePerShot, maxSpread);
     }
 
-    // ==================== HỆ THỐNG THAY ĐẠN (CÓ LÀM MỜ TEXT VÀ ICON) ====================
     IEnumerator Reload()
     {
         isReloading = true;
-        
-        // Đổi text thành "Đang thay đạn..." (Tùy chọn)
         if (ammoText != null) ammoText.text = "Reloading...";
-        
-        // Nếu có icon, có thể làm mờ icon đi một chút
         if (ammoIcon != null) ammoIcon.color = new Color(ammoIcon.color.r, ammoIcon.color.g, ammoIcon.color.b, 0.5f);
 
         if (ammoCanvasGroup != null)
         {
-            // 1. Làm mờ dần (Fade Out) cả Text và Icon
             float elapsed = 0f;
             while (elapsed < reloadTime / 2f)
             {
@@ -220,7 +216,6 @@ public class Shooting : MonoBehaviour
 
             yield return new WaitForSeconds(reloadTime / 2f);
 
-            // 2. Làm đậm lại (Fade In)
             elapsed = 0f;
             while (elapsed < reloadTime / 2f)
             {
@@ -235,10 +230,8 @@ public class Shooting : MonoBehaviour
             yield return new WaitForSeconds(reloadTime);
         }
 
-        // Trả lại màu sắc bình thường cho icon
         if (ammoIcon != null) ammoIcon.color = new Color(ammoIcon.color.r, ammoIcon.color.g, ammoIcon.color.b, 1f);
 
-        // Tính toán đạn
         int ammoNeeded = magazineSize - currentAmmo; 
         if (currentReserveAmmo >= ammoNeeded)
         {

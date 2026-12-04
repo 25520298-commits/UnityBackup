@@ -1,0 +1,11 @@
+Model Information:
+* title:	CS Death Match Map Minecraft
+* source:	https://sketchfab.com/3d-models/cs-death-match-map-minecraft-6866c8c0a1b64bd99e02bb0ceb59967c
+* author:	CodeBlooded (https://sketchfab.com/alpez791)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "CS Death Match Map Minecraft" (https://sketchfab.com/3d-models/cs-death-match-map-minecraft-6866c8c0a1b64bd99e02bb0ceb59967c) by CodeBlooded (https://sketchfab.com/alpez791) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

@@ -2,6 +2,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
 using UnityEngine.SceneManagement;
+using System.Threading.Tasks;
 
 public class LoginUI : MonoBehaviour
 {
@@ -127,11 +128,57 @@ public class LoginUI : MonoBehaviour
             },
             () =>
             {
-                SetSubmitting(false);
-                localLoginFailCount = 0;
-                if (errorText != null) errorText.text = "";
-                SceneManager.LoadScene("MainMenuUI");
+                _ = HandleBackendLoginSuccessAsync();
             });
+    }
+
+    private async Task HandleBackendLoginSuccessAsync()
+    {
+        try
+        {
+            var nakamaToken = AuthManager.Instance != null ? AuthManager.Instance.NakamaToken : null;
+            var nakamaRefreshToken = AuthManager.Instance != null ? AuthManager.Instance.NakamaRefreshToken : null;
+
+            if (string.IsNullOrWhiteSpace(nakamaToken))
+            {
+                SetSubmitting(false);
+                if (errorText != null) errorText.text = "";
+                ShowMessageBox("Lỗi kết nối", "Không nhận được Nakama token từ Backend. Vui lòng thử đăng nhập lại.");
+                return;
+            }
+
+            if (errorText != null) errorText.text = "Đang kết nối máy chủ game...";
+            var nakama = NakamaManager.EnsureInstance();
+            var connected = await nakama.ConnectWithBackendTokensAsync(nakamaToken, nakamaRefreshToken);
+            if (!connected)
+            {
+                SetSubmitting(false);
+                if (errorText != null) errorText.text = "";
+                ShowMessageBox("Lỗi Nakama", "Không thể kết nối tới máy chủ game Nakama. Vui lòng kiểm tra server và thử lại.");
+                return;
+            }
+
+            try
+            {
+                await nakama.GetPlayerLoadoutJsonAsync();
+            }
+            catch (System.Exception loadoutEx)
+            {
+                Debug.LogWarning($"[LoginUI] Không tải được loadout ban đầu: {loadoutEx.Message}");
+            }
+
+            SetSubmitting(false);
+            localLoginFailCount = 0;
+            if (errorText != null) errorText.text = "";
+            SceneManager.LoadScene("MainMenuUI");
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogError($"[LoginUI] Lỗi khi hoàn tất đăng nhập Nakama: {ex}");
+            SetSubmitting(false);
+            if (errorText != null) errorText.text = "";
+            ShowMessageBox("Lỗi hệ thống", $"Không thể đồng bộ phiên Nakama: {ex.Message}");
+        }
     }
 
     // ==================== ĐĂNG KÝ ====================
