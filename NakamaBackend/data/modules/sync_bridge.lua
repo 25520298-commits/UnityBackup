@@ -1,0 +1,509 @@
+local nk = require("nakama")
+
+local SYSTEM_USER_ID = "00000000-0000-0000-0000-000000000000"
+local OUTBOX_COLLECTION = "failed_match_sync"
+
+-- Trong Nakama Lua runtime, hàm os.getenv bị khóa vì lý do bảo mật nên pcall(os.getenv, key) luôn lỗi.
+-- Phải đọc biến môi trường Docker thông qua nk.get_context().env.
+local function get_env_or_default(key, default_val)
+    local ok, ctx = pcall(nk.get_context)
+    if ok and type(ctx) == "table" and type(ctx.env) == "table" then
+        local val = ctx.env[key]
+        if type(val) == "string" and val ~= "" then
+            return val
+        end
+    end
+    return default_val
+end
+
+local GAME_BACKEND_URL = get_env_or_default("GAME_BACKEND_URL", "http://host.docker.internal:5259")
+local INTERNAL_SYNC_KEY = get_env_or_default("INTERNAL_SYNC_KEY", "")
+
+-- Hàm lấy IP chuẩn của client từ context (hỗ trợ lọc trường hợp chuỗi IP qua proxy)
+local function extract_client_ip(context)
+    if type(context) ~= "table" then
+        return "unknown"
+    end
+    local raw_ip = context.client_ip
+    if type(raw_ip) ~= "string" or raw_ip == "" then
+        return "unknown"
+    end
+    local first_ip = string.match(raw_ip, "^([^,%s]+)")
+    return first_ip or raw_ip
+end
+
+local function decode_payload(payload)
+    if payload == nil or payload == "" then
+        return {}
+    end
+    local ok, decoded = pcall(nk.json_decode, payload)
+    if not ok or decoded == nil then
+        return {}
+    end
+    if type(decoded) == "string" then
+        local ok2, decoded2 = pcall(nk.json_decode, decoded)
+        if ok2 and type(decoded2) == "table" then
+            return decoded2
+        end
+        return {}
+    end
+    if type(decoded) == "table" then
+        return decoded
+    end
+    return {}
+end
+
+local function assert_server_only(context)
+    if context ~= nil and context.user_id ~= nil and context.user_id ~= "" then
+        error("Forbidden: server-to-server RPC only")
+    end
+end
+
+local function send_to_game_backend(path, payload_table, timeout_ms)
+    if INTERNAL_SYNC_KEY == "" then
+        nk.logger_error("Thiếu biến môi trường INTERNAL_SYNC_KEY trong Nakama! Từ chối gọi GameBackend.")
+        return nil, "Missing INTERNAL_SYNC_KEY"
+    end
+
+    local base_url = string.gsub(GAME_BACKEND_URL, "/+$", "")
+    local url = base_url .. path
+    local headers = {
+        ["Content-Type"] = "application/json",
+        ["X-Server-Key"] = INTERNAL_SYNC_KEY
+    }
+    local body = nk.json_encode(payload_table)
+
+    local ok, code, _, resp_body = pcall(nk.http_request, url, "POST", headers, body, timeout_ms or 5000)
+    if not ok then
+        nk.logger_warn(string.format("Lỗi HTTP khi gọi GameBackend %s: %s", path, tostring(code)))
+        return nil, tostring(code)
+    end
+
+    if type(code) ~= "number" or code < 200 or code >= 300 then
+        nk.logger_warn(string.format("GameBackend %s trả về lỗi (%s): %s", path, tostring(code), tostring(resp_body)))
+        return nil, string.format("HTTP %s: %s", tostring(code), tostring(resp_body))
+    end
+
+    local ok_json, decoded = pcall(nk.json_decode, resp_body)
+    if not ok_json or type(decoded) ~= "table" then
+        return nil, "Invalid JSON from GameBackend"
+    end
+
+    return decoded, nil
+end
+
+local function write_player_progress_records(players)
+    if type(players) ~= "table" then
+        return
+    end
+    local writes = {}
+    for _, p in ipairs(players) do
+        if type(p) == "table" and type(p.nakamaUserId) == "string" and p.nakamaUserId ~= "" then
+            table.insert(writes, {
+                collection = "player_progress",
+                key = "last_match_result",
+                user_id = p.nakamaUserId,
+                value = p,
+                permission_read = 1,
+                permission_write = 0
+            })
+        end
+    end
+    if #writes > 0 then
+        local ok_write, err_write = pcall(nk.storage_write, writes)
+        if not ok_write then
+            nk.logger_warn("Không thể ghi player_progress/last_match_result: " .. tostring(err_write))
+        end
+    end
+end
+
+-- ============================================================================
+-- 0. After Hook: Tự động ghi nhận IP mỗi khi người chơi Authenticate thành công
+-- ============================================================================
+local function after_authenticate_capture_ip(context, payload)
+    local user_id = context.user_id
+    if type(user_id) ~= "string" or user_id == "" then
+        return
+    end
+
+    local client_ip = extract_client_ip(context)
+    local client_port = tostring(context.client_port or "")
+
+    nk.logger_info(string.format(
+        "User %s xác thực thành công từ IP: %s (port=%s)",
+        user_id, client_ip, client_port
+    ))
+
+    local ok_write, write_err = pcall(nk.storage_write, {
+        {
+            collection = "security_audit",
+            key = "last_login_ip",
+            user_id = user_id,
+            value = {
+                ip = client_ip,
+                port = client_port,
+                updatedAtUnix = os.time()
+            },
+            permission_read = 0,
+            permission_write = 0
+        }
+    })
+
+    if not ok_write then
+        nk.logger_warn("Không thể ghi security_audit/last_login_ip: " .. tostring(write_err))
+    end
+end
+
+-- ============================================================================
+-- 1. Server -> Nakama: Nhận trạng thái tài khoản chuẩn từ GameBackend
+-- ============================================================================
+local function rpc_sync_account_status(context, payload)
+    assert_server_only(context)
+
+    local data = decode_payload(payload)
+    local nakama_user_id = data.nakamaUserId
+    if type(nakama_user_id) ~= "string" or nakama_user_id == "" then
+        error("Missing nakamaUserId")
+    end
+
+    -- Đọc tokenVersion trước đó để phát hiện đổi mật khẩu / thu hồi phiên
+    local prev_ver = nil
+    local ok_read, existing_records = pcall(nk.storage_read, {
+        {
+            collection = "system_sync",
+            key = "account_status",
+            user_id = nakama_user_id
+        }
+    })
+    if ok_read and type(existing_records) == "table" and #existing_records > 0 then
+        local val = existing_records[1].value
+        if type(val) == "table" and tonumber(val.tokenVersion) ~= nil then
+            prev_ver = tonumber(val.tokenVersion)
+        end
+    end
+
+    local new_ver = tonumber(data.tokenVersion) or 1
+    local is_active = (data.isActive == true)
+
+    nk.storage_write({
+        {
+            collection = "system_sync",
+            key = "account_status",
+            user_id = nakama_user_id,
+            value = {
+                gameBackendUserId = data.userId,
+                isActive = is_active,
+                tokenVersion = new_ver,
+                syncedAtUtc = data.syncedAtUtc or ""
+            },
+            permission_read = 1,
+            permission_write = 0
+        }
+    })
+
+    if not is_active then
+        pcall(nk.account_ban_id, nakama_user_id)
+        pcall(nk.session_logout, nakama_user_id)
+    else
+        pcall(nk.account_unban_id, nakama_user_id)
+        if data.revokeSessions == true or (prev_ver ~= nil and new_ver > prev_ver) then
+            pcall(nk.session_logout, nakama_user_id)
+        end
+    end
+
+    nk.logger_info(string.format(
+        "Đã đồng bộ trạng thái từ GameBackend cho NakamaUser %s (isActive=%s, tokenVersion=%s, revoke=%s)",
+        nakama_user_id, tostring(is_active), tostring(new_ver), tostring(data.revokeSessions)
+    ))
+
+    return nk.json_encode({
+        synced = true,
+        nakamaUserId = nakama_user_id
+    })
+end
+
+-- ============================================================================
+-- 2. Nakama -> Server -> Nakama: Xác minh trạng thái tài khoản & gửi kèm IP client
+-- ============================================================================
+local function rpc_pull_account_from_server(context, payload)
+    local data = decode_payload(payload)
+    local target_uid = context.user_id
+    if (target_uid == nil or target_uid == "") and type(data.nakamaUserId) == "string" then
+        target_uid = data.nakamaUserId
+    end
+
+    if type(target_uid) ~= "string" or target_uid == "" then
+        error("Missing nakamaUserId")
+    end
+
+    local client_ip = extract_client_ip(context)
+
+    local server_data, err = send_to_game_backend("/api/internal/sync/verify-account", {
+        nakamaUserId = target_uid,
+        clientIp = client_ip
+    }, 5000)
+    if err ~= nil then
+        error("Sync from GameBackend failed: " .. tostring(err))
+    end
+
+    server_data.lastClientIp = client_ip
+
+    nk.storage_write({
+        {
+            collection = "system_sync",
+            key = "account_status",
+            user_id = target_uid,
+            value = server_data,
+            permission_read = 1,
+            permission_write = 0
+        }
+    })
+
+    if server_data.isActive == false then
+        pcall(nk.account_ban_id, target_uid)
+        pcall(nk.session_logout, target_uid)
+    end
+
+    return nk.json_encode(server_data)
+end
+
+-- ============================================================================
+-- 3. Server-Only RPC: Đẩy kết quả trận sang GameBackend (chặn tuyệt đối Client)
+-- ============================================================================
+local function rpc_submit_match_to_server(context, payload)
+    assert_server_only(context)
+
+    local data = decode_payload(payload)
+    if type(data.matchId) ~= "string" or data.matchId == "" then
+        error("Missing matchId")
+    end
+
+    local idempotency_key = data.idempotencyKey
+    if type(idempotency_key) ~= "string" or idempotency_key == "" then
+        idempotency_key = "match_" .. data.matchId
+    end
+
+    local sync_payload = {
+        idempotencyKey = idempotency_key,
+        matchId = data.matchId,
+        gameMode = data.gameMode or "Ranked",
+        mapName = data.mapName or "Arena01",
+        startedAtUtc = data.startedAtUtc,
+        endedAtUtc = data.endedAtUtc,
+        players = data.players or {}
+    }
+
+    local server_result, err = send_to_game_backend("/api/internal/sync/match-result", sync_payload, 5000)
+    if err ~= nil then
+        error("GameBackend rejected match sync: " .. tostring(err))
+    end
+
+    write_player_progress_records(server_result.players)
+    return nk.json_encode(server_result)
+end
+
+-- ============================================================================
+-- 4. Server-Only RPC: Retry hàng đợi Outbox pending_match_results
+-- ============================================================================
+local function rpc_retry_pending_match_results(context, payload)
+    assert_server_only(context)
+
+    local data = decode_payload(payload)
+    local max_batch = tonumber(data.maxBatch) or 20
+    if max_batch < 1 then max_batch = 1 end
+    if max_batch > 100 then max_batch = 100 end
+
+    local ok_list, objects = pcall(nk.storage_list, SYSTEM_USER_ID, OUTBOX_COLLECTION, max_batch)
+    if not ok_list or type(objects) ~= "table" then
+        nk.logger_warn("Không thể đọc Outbox pending_match_results: " .. tostring(objects))
+        return nk.json_encode({ processed = 0, succeeded = 0, failed = 0 })
+    end
+
+    local processed = 0
+    local succeeded = 0
+    local failed = 0
+
+    for _, rec in ipairs(objects) do
+        processed = processed + 1
+        local val = type(rec.value) == "table" and rec.value or {}
+        local match_payload = type(val.payload) == "table" and val.payload or val
+
+        if type(match_payload.matchId) ~= "string" or match_payload.matchId == "" then
+            pcall(nk.storage_delete, {
+                { collection = OUTBOX_COLLECTION, key = rec.key, user_id = SYSTEM_USER_ID }
+            })
+        else
+            local server_result, err = send_to_game_backend("/api/internal/sync/match-result", match_payload, 5000)
+            if err == nil and type(server_result) == "table" then
+                succeeded = succeeded + 1
+                write_player_progress_records(server_result.players)
+                pcall(nk.storage_delete, {
+                    { collection = OUTBOX_COLLECTION, key = rec.key, user_id = SYSTEM_USER_ID }
+                })
+                nk.logger_info(string.format("Retry Outbox thành công cho trận %s", tostring(rec.key)))
+            else
+                failed = failed + 1
+                pcall(nk.storage_write, {
+                    {
+                        collection = OUTBOX_COLLECTION,
+                        key = rec.key,
+                        user_id = SYSTEM_USER_ID,
+                        value = {
+                            payload = match_payload,
+                            attempts = (tonumber(val.attempts) or 0) + 1,
+                            lastError = tostring(err),
+                            lastAttemptAtUnix = os.time(),
+                            createdAtUnix = val.createdAtUnix or os.time()
+                        },
+                        permission_read = 0,
+                        permission_write = 0
+                    }
+                })
+            end
+        end
+    end
+
+    return nk.json_encode({
+        processed = processed,
+        succeeded = succeeded,
+        failed = failed
+    })
+end
+
+-- ============================================================================
+-- 5. Client -> Nakama: Đọc / khởi tạo trang bị mặc định của người chơi
+-- ============================================================================
+local function rpc_get_loadout(context, payload)
+    if type(context.user_id) ~= "string" or context.user_id == "" then
+        error("Unauthorized: missing user_id")
+    end
+
+    local ok_read, records = pcall(nk.storage_read, {
+        {
+            collection = "player_data",
+            key = "loadout",
+            user_id = context.user_id
+        }
+    })
+    if ok_read and type(records) == "table" and #records > 0 and type(records[1].value) == "table" then
+        return nk.json_encode(records[1].value)
+    end
+
+    local default_loadout = {
+        primaryWeapon = "AK47",
+        secondaryWeapon = "Glock17",
+        unlockedWeapons = { "AK47", "M4A1", "Glock17" }
+    }
+
+    pcall(nk.storage_write, {
+        {
+            collection = "player_data",
+            key = "loadout",
+            user_id = context.user_id,
+            value = default_loadout,
+            permission_read = 1,
+            permission_write = 0
+        }
+    })
+
+    return nk.json_encode(default_loadout)
+end
+
+-- ============================================================================
+-- 6. Client -> Nakama: Tìm phòng fps_match phù hợp hoặc tạo phòng mới
+-- ============================================================================
+local ALLOWED_MODES = {
+    deathmatch = "deathmatch",
+    FFA = "FFA",
+    TDM = "TDM",
+    Ranked = "Ranked"
+}
+
+local function sanitize_game_mode(raw)
+    if type(raw) ~= "string" or raw == "" then
+        return "deathmatch"
+    end
+    return ALLOWED_MODES[raw] or "deathmatch"
+end
+
+local function sanitize_map_name(raw)
+    if type(raw) ~= "string" or raw == "" then
+        return "Map1"
+    end
+    local clean = string.match(raw, "^([%w_%-]+)$")
+    if clean == nil or #clean > 32 then
+        return "Map1"
+    end
+    return clean
+end
+
+local function rpc_find_or_create_fps_match(context, payload)
+    if type(context.user_id) ~= "string" or context.user_id == "" then
+        error("Unauthorized: missing user_id")
+    end
+
+    local data = decode_payload(payload)
+    local game_mode = sanitize_game_mode(data.mode or data.gameMode)
+    local map_name = sanitize_map_name(data.mapName)
+    local max_players = tonumber(data.maxPlayers) or 16
+    if max_players < 2 then max_players = 2 end
+    if max_players > 16 then max_players = 16 end
+
+    local default_min = (game_mode == "TDM") and 2 or 1
+    local min_players = tonumber(data.minPlayers) or default_min
+    if min_players < 1 then min_players = 1 end
+    if min_players > max_players then min_players = max_players end
+
+    local query = string.format("+label.open:T +label.mode:%s", game_mode)
+    local matches = nk.match_list(10, true, nil, 0, max_players - 1, query)
+    if type(matches) == "table" and #matches > 0 then
+        -- Ưu tiên phòng trùng đúng mapName nếu có
+        for _, m in ipairs(matches) do
+            if type(m.label) == "string" and string.find(m.label, string.format('"map":"%s"', map_name), 1, true) ~= nil then
+                return nk.json_encode({
+                    matchId = m.match_id,
+                    mode = game_mode,
+                    gameMode = game_mode,
+                    mapName = map_name
+                })
+            end
+        end
+        return nk.json_encode({
+            matchId = matches[1].match_id,
+            mode = game_mode,
+            gameMode = game_mode,
+            mapName = map_name
+        })
+    end
+
+    local new_match_id = nk.match_create("fps_match", {
+        mode = game_mode,
+        gameMode = game_mode,
+        mapName = map_name,
+        maxPlayers = max_players,
+        minPlayers = min_players
+    })
+    return nk.json_encode({
+        matchId = new_match_id,
+        mode = game_mode,
+        gameMode = game_mode,
+        mapName = map_name
+    })
+end
+
+-- Đăng ký các RPC
+nk.register_rpc(rpc_sync_account_status, "sync_account_status")
+nk.register_rpc(rpc_pull_account_from_server, "pull_account_from_server")
+nk.register_rpc(rpc_submit_match_to_server, "submit_match_to_server")
+nk.register_rpc(rpc_retry_pending_match_results, "retry_pending_match_results")
+nk.register_rpc(rpc_get_loadout, "get_loadout")
+nk.register_rpc(rpc_find_or_create_fps_match, "find_or_create_fps_match")
+nk.register_rpc(rpc_find_or_create_fps_match, "find_or_create_match")
+
+-- Đăng ký After Hook bắt IP khi đăng nhập
+nk.register_req_after(after_authenticate_capture_ip, "AuthenticateEmail")
+nk.register_req_after(after_authenticate_capture_ip, "AuthenticateCustom")
+nk.register_req_after(after_authenticate_capture_ip, "AuthenticateDevice")
+
+nk.logger_info(string.format("sync_bridge.lua loaded -> GAME_BACKEND_URL=%s, hasSyncKey=%s",
+    GAME_BACKEND_URL, tostring(INTERNAL_SYNC_KEY ~= "")))
