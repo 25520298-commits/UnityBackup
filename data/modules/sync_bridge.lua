@@ -1,7 +1,7 @@
 local nk = require("nakama")
 
 local SYSTEM_USER_ID = "00000000-0000-0000-0000-000000000000"
-local OUTBOX_COLLECTION = "pending_match_results"
+local OUTBOX_COLLECTION = "failed_match_sync"
 
 -- Trong Nakama Lua runtime, hàm os.getenv bị khóa vì lý do bảo mật nên pcall(os.getenv, key) luôn lỗi.
 -- Phải đọc biến môi trường Docker thông qua nk.get_context().env.
@@ -371,9 +371,49 @@ local function rpc_retry_pending_match_results(context, payload)
 end
 
 -- ============================================================================
--- 5. Client -> Nakama: Tìm phòng fps_match phù hợp hoặc tạo phòng mới
+-- 5. Client -> Nakama: Đọc / khởi tạo trang bị mặc định của người chơi
+-- ============================================================================
+local function rpc_get_loadout(context, payload)
+    if type(context.user_id) ~= "string" or context.user_id == "" then
+        error("Unauthorized: missing user_id")
+    end
+
+    local ok_read, records = pcall(nk.storage_read, {
+        {
+            collection = "player_data",
+            key = "loadout",
+            user_id = context.user_id
+        }
+    })
+    if ok_read and type(records) == "table" and #records > 0 and type(records[1].value) == "table" then
+        return nk.json_encode(records[1].value)
+    end
+
+    local default_loadout = {
+        primaryWeapon = "AK47",
+        secondaryWeapon = "Glock17",
+        unlockedWeapons = { "AK47", "M4A1", "Glock17" }
+    }
+
+    pcall(nk.storage_write, {
+        {
+            collection = "player_data",
+            key = "loadout",
+            user_id = context.user_id,
+            value = default_loadout,
+            permission_read = 1,
+            permission_write = 0
+        }
+    })
+
+    return nk.json_encode(default_loadout)
+end
+
+-- ============================================================================
+-- 6. Client -> Nakama: Tìm phòng fps_match phù hợp hoặc tạo phòng mới
 -- ============================================================================
 local ALLOWED_MODES = {
+    deathmatch = "deathmatch",
     FFA = "FFA",
     TDM = "TDM",
     Ranked = "Ranked"
@@ -381,18 +421,18 @@ local ALLOWED_MODES = {
 
 local function sanitize_game_mode(raw)
     if type(raw) ~= "string" or raw == "" then
-        return "Ranked"
+        return "deathmatch"
     end
-    return ALLOWED_MODES[raw] or "Ranked"
+    return ALLOWED_MODES[raw] or "deathmatch"
 end
 
 local function sanitize_map_name(raw)
     if type(raw) ~= "string" or raw == "" then
-        return "Arena01"
+        return "Map1"
     end
     local clean = string.match(raw, "^([%w_%-]+)$")
     if clean == nil or #clean > 32 then
-        return "Arena01"
+        return "Map1"
     end
     return clean
 end
@@ -403,27 +443,41 @@ local function rpc_find_or_create_fps_match(context, payload)
     end
 
     local data = decode_payload(payload)
-    local game_mode = sanitize_game_mode(data.gameMode)
+    local game_mode = sanitize_game_mode(data.mode or data.gameMode)
     local map_name = sanitize_map_name(data.mapName)
     local max_players = tonumber(data.maxPlayers) or 16
     if max_players < 2 then max_players = 2 end
     if max_players > 16 then max_players = 16 end
 
-    local min_players = tonumber(data.minPlayers) or 2
+    local default_min = (game_mode == "TDM") and 2 or 1
+    local min_players = tonumber(data.minPlayers) or default_min
     if min_players < 1 then min_players = 1 end
     if min_players > max_players then min_players = max_players end
 
-    local query = string.format('+label.open:1 +label.mode:"%s" +label.map:"%s"', game_mode, map_name)
+    local query = string.format("+label.open:T +label.mode:%s", game_mode)
     local matches = nk.match_list(10, true, nil, 0, max_players - 1, query)
     if type(matches) == "table" and #matches > 0 then
+        -- Ưu tiên phòng trùng đúng mapName nếu có
+        for _, m in ipairs(matches) do
+            if type(m.label) == "string" and string.find(m.label, string.format('"map":"%s"', map_name), 1, true) ~= nil then
+                return nk.json_encode({
+                    matchId = m.match_id,
+                    mode = game_mode,
+                    gameMode = game_mode,
+                    mapName = map_name
+                })
+            end
+        end
         return nk.json_encode({
             matchId = matches[1].match_id,
+            mode = game_mode,
             gameMode = game_mode,
             mapName = map_name
         })
     end
 
     local new_match_id = nk.match_create("fps_match", {
+        mode = game_mode,
         gameMode = game_mode,
         mapName = map_name,
         maxPlayers = max_players,
@@ -431,6 +485,7 @@ local function rpc_find_or_create_fps_match(context, payload)
     })
     return nk.json_encode({
         matchId = new_match_id,
+        mode = game_mode,
         gameMode = game_mode,
         mapName = map_name
     })
@@ -441,6 +496,7 @@ nk.register_rpc(rpc_sync_account_status, "sync_account_status")
 nk.register_rpc(rpc_pull_account_from_server, "pull_account_from_server")
 nk.register_rpc(rpc_submit_match_to_server, "submit_match_to_server")
 nk.register_rpc(rpc_retry_pending_match_results, "retry_pending_match_results")
+nk.register_rpc(rpc_get_loadout, "get_loadout")
 nk.register_rpc(rpc_find_or_create_fps_match, "find_or_create_fps_match")
 nk.register_rpc(rpc_find_or_create_fps_match, "find_or_create_match")
 

@@ -1,14 +1,14 @@
 local nk = require("nakama")
 
 -- ============================================================================
--- OpCode Contract v1 (Thống nhất với Unity NakamaMatchSync)
+-- OpCode Contract (Thống nhất 1..6 với Unity NakamaManager & NakamaMatchSync)
 -- ============================================================================
 local OP_MOVE         = 1
 local OP_SHOOT        = 2
 local OP_DAMAGE       = 3
 local OP_RESPAWN      = 4
-local OP_MATCH_STATE  = 5
-local OP_ENDED        = 6
+local OP_ENDED        = 5
+local OP_STATE_SYNC   = 6
 local OP_PLAYER_READY = 7
 
 -- ============================================================================
@@ -19,21 +19,21 @@ local PHASE_COUNTDOWN   = "Countdown"
 local PHASE_IN_PROGRESS = "InProgress"
 local PHASE_ENDED       = "Ended"
 
-local TICK_RATE              = 20
-local COUNTDOWN_TICKS        = 5 * TICK_RATE    -- 5 giây chuẩn bị
-local MATCH_DURATION_TICKS   = 300 * TICK_RATE  -- 5 phút thi đấu
-local POST_MATCH_TICKS       = 8 * TICK_RATE    -- 8 giây chờ client nhận OP_ENDED + MMR
-local EMPTY_IN_PROGRESS_TICKS = 15 * TICK_RATE  -- 15 giây chờ reconnect nếu phòng trống giữa trận
-local EMPTY_WAITING_TICKS    = 60 * TICK_RATE   -- 60 giây chờ người chơi trong sảnh chờ
-local RESPAWN_TICKS          = 3 * TICK_RATE    -- 3 giây hồi sinh
-local SPAWN_SHIELD_TICKS     = 2 * TICK_RATE    -- 2 giây bất tử sau hồi sinh
-local LATE_JOIN_CUTOFF_TICKS = 60 * TICK_RATE   -- Khóa join khi trận còn <= 60 giây
-
-local FFA_KILLS_TO_WIN = 10
-local TDM_SCORE_TO_WIN = 25
+local TICK_RATE               = 20
+local MAX_PLAYERS             = 16
+local MAX_KILLS_TO_WIN        = 10
+local TDM_SCORE_TO_WIN        = 25
+local COUNTDOWN_TICKS         = 5 * TICK_RATE    -- 5 giây chuẩn bị
+local MATCH_DURATION_TICKS    = 300 * TICK_RATE  -- 5 phút thi đấu
+local END_GRACE_TICKS         = 3 * TICK_RATE    -- 3 giây giữ phòng sau OP_ENDED để client kịp nhận
+local EMPTY_IN_PROGRESS_TICKS = 15 * TICK_RATE   -- 15 giây chờ reconnect nếu phòng trống giữa trận
+local EMPTY_WAITING_TICKS     = 60 * TICK_RATE   -- 60 giây chờ người chơi trong sảnh chờ
+local RESPAWN_TICKS           = 3 * TICK_RATE    -- 3 giây hồi sinh
+local SPAWN_SHIELD_TICKS      = 2 * TICK_RATE    -- 2 giây bất tử sau hồi sinh
+local LATE_JOIN_CUTOFF_TICKS  = 60 * TICK_RATE   -- Khóa join khi trận còn <= 60 giây
 
 local SYSTEM_USER_ID    = "00000000-0000-0000-0000-000000000000"
-local OUTBOX_COLLECTION = "pending_match_results"
+local OUTBOX_COLLECTION = "failed_match_sync"
 
 -- Giới hạn chống gian lận di chuyển
 local MAP_MIN_X, MAP_MAX_X = -80, 80
@@ -52,6 +52,30 @@ local WEAPONS = {
 
 -- Điểm Spawn an toàn theo từng Map & Team
 local MAP_SPAWN_POINTS = {
+    Map1 = {
+        Solo = {
+            { x = -18, y = 1, z = -18, ry = 45  },
+            { x =  18, y = 1, z = -18, ry = 315 },
+            { x =  18, y = 1, z =  18, ry = 225 },
+            { x = -18, y = 1, z =  18, ry = 135 },
+            { x =   0, y = 1, z = -24, ry = 0   },
+            { x =  24, y = 1, z =   0, ry = 270 },
+            { x =   0, y = 1, z =  24, ry = 180 },
+            { x = -24, y = 1, z =   0, ry = 90  }
+        },
+        Red = {
+            { x = -22, y = 1, z = -12, ry = 90 },
+            { x = -22, y = 1, z =   0, ry = 90 },
+            { x = -22, y = 1, z =  12, ry = 90 },
+            { x = -16, y = 1, z =  -6, ry = 90 }
+        },
+        Blue = {
+            { x =  22, y = 1, z = -12, ry = 270 },
+            { x =  22, y = 1, z =   0, ry = 270 },
+            { x =  22, y = 1, z =  12, ry = 270 },
+            { x =  16, y = 1, z =   6, ry = 270 }
+        }
+    },
     Arena01 = {
         Solo = {
             { x = -18, y = 1, z = -18, ry = 45  },
@@ -135,7 +159,7 @@ local function assign_team(state)
 end
 
 local function pick_safe_spawn(state, team, exclude_uid)
-    local map_spawns = MAP_SPAWN_POINTS[state.map_name] or MAP_SPAWN_POINTS.Arena01
+    local map_spawns = MAP_SPAWN_POINTS[state.map_name] or MAP_SPAWN_POINTS.Map1
     local candidates = map_spawns[team] or map_spawns.Solo
 
     local best_pt = candidates[1]
@@ -172,7 +196,7 @@ end
 local function build_match_label(state)
     local online_count = count_table_keys(state.presences)
     local can_join = false
-    if online_count < state.max_players then
+    if state.phase ~= PHASE_ENDED and online_count < state.max_players then
         if state.phase == PHASE_WAITING or state.phase == PHASE_COUNTDOWN then
             can_join = true
         elseif state.phase == PHASE_IN_PROGRESS and state.ticks_remaining > LATE_JOIN_CUTOFF_TICKS then
@@ -181,7 +205,7 @@ local function build_match_label(state)
     end
 
     return nk.json_encode({
-        open = can_join and 1 or 0,
+        open = can_join,
         mode = state.game_mode,
         map = state.map_name,
         phase = state.phase,
@@ -224,7 +248,7 @@ local function broadcast_match_state(dispatcher, state, targets)
         teamScores = state.team_scores,
         players = build_players_snapshot(state)
     })
-    dispatcher.broadcast_message(OP_MATCH_STATE, payload, targets)
+    dispatcher.broadcast_message(OP_STATE_SYNC, payload, targets)
 end
 
 local function sort_scoreboard_comparator(a, b)
@@ -401,7 +425,7 @@ local function transition_to_ended(context, dispatcher, state)
         return
     end
     state.phase = PHASE_ENDED
-    state.post_match_ticks = POST_MATCH_TICKS
+    state.post_match_ticks = END_GRACE_TICKS
     update_label(dispatcher, state)
 
     local winner_uid, scoreboard, mmr_synced, mmr_results = save_and_push_match_result(context.match_id, state)
@@ -424,10 +448,11 @@ local M = {}
 
 function M.match_init(context, params)
     local p = type(params) == "table" and params or {}
-    local game_mode = (type(p.gameMode) == "string" and p.gameMode ~= "") and p.gameMode or "Ranked"
-    local map_name = (type(p.mapName) == "string" and p.mapName ~= "") and p.mapName or "Arena01"
-    local max_players = clamp(tonumber(p.maxPlayers) or 16, 2, 16)
-    local min_players = clamp(tonumber(p.minPlayers) or 2, 1, max_players)
+    local raw_mode = (type(p.mode) == "string" and p.mode ~= "") and p.mode or p.gameMode
+    local game_mode = (type(raw_mode) == "string" and raw_mode ~= "") and raw_mode or "deathmatch"
+    local map_name = (type(p.mapName) == "string" and p.mapName ~= "") and p.mapName or "Map1"
+    local max_players = clamp(tonumber(p.maxPlayers) or MAX_PLAYERS, 2, MAX_PLAYERS)
+    local min_players = clamp(tonumber(p.minPlayers) or 1, 1, max_players)
 
     local state = {
         phase = PHASE_WAITING,
@@ -438,7 +463,7 @@ function M.match_init(context, params)
         started_at_utc = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         ticks_remaining = MATCH_DURATION_TICKS,
         countdown_ticks = COUNTDOWN_TICKS,
-        post_match_ticks = POST_MATCH_TICKS,
+        post_match_ticks = END_GRACE_TICKS,
         empty_ticks = 0,
         team_scores = { Red = 0, Blue = 0 },
         players = {},
@@ -509,10 +534,16 @@ function M.match_join(context, dispatcher, tick, state, presences)
         broadcast_match_state(dispatcher, state, { p })
     end
 
-    -- Kiểm tra chuyển Waiting -> Countdown khi đủ người
+    -- Kiểm tra chuyển Waiting -> InProgress (khi min_players == 1) hoặc Countdown (min_players >= 2)
     if state.phase == PHASE_WAITING and count_table_keys(state.presences) >= state.min_players then
-        state.phase = PHASE_COUNTDOWN
-        state.countdown_ticks = COUNTDOWN_TICKS
+        if state.min_players <= 1 then
+            state.phase = PHASE_IN_PROGRESS
+            state.started_at_utc = os.date("!%Y-%m-%dT%H:%M:%SZ")
+            state.ticks_remaining = MATCH_DURATION_TICKS
+        else
+            state.phase = PHASE_COUNTDOWN
+            state.countdown_ticks = COUNTDOWN_TICKS
+        end
         broadcast_match_state(dispatcher, state, nil)
     else
         -- Thông báo người chơi mới cho phòng
@@ -744,9 +775,18 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                         if fire_ok and range_ok then
                             sender_player.last_damage_tick = tick
                             local is_headshot = (dmg_data.isHeadshot == true) or (dmg_data.hitZone == "head")
-                            local damage = weapon.baseDamage
-                            if is_headshot then
-                                damage = math.floor(weapon.baseDamage * weapon.headshotMultiplier)
+                            local damage
+                            if type(dmg_data.weaponId) == "string" and WEAPONS[dmg_data.weaponId] ~= nil then
+                                damage = weapon.baseDamage
+                                if is_headshot then
+                                    damage = math.floor(weapon.baseDamage * weapon.headshotMultiplier)
+                                end
+                            elseif tonumber(dmg_data.damage) ~= nil then
+                                damage = math.floor(clamp(tonumber(dmg_data.damage), 1, 100))
+                            elseif is_headshot then
+                                damage = 100
+                            else
+                                damage = weapon.baseDamage
                             end
 
                             target.hp = math.max(0, target.hp - damage)
@@ -784,7 +824,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                     transition_to_ended(context, dispatcher, state)
                                     return state
                                 end
-                            elseif sender_player.kills >= FFA_KILLS_TO_WIN then
+                            elseif sender_player.kills >= MAX_KILLS_TO_WIN then
                                 transition_to_ended(context, dispatcher, state)
                                 return state
                             end
