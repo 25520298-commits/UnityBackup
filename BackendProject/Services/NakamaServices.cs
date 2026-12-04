@@ -105,6 +105,7 @@ public sealed class NakamaService : INakamaService
         string? nakamaUserId,
         bool isActive,
         int tokenVersion,
+        bool revokeSessions = false,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(nakamaUserId))
@@ -113,15 +114,29 @@ public sealed class NakamaService : INakamaService
             return false;
         }
 
-        var result = await CallRpcAsync("sync_account_status", new
+        var payload = new
         {
             userId,
             nakamaUserId,
             isActive,
             tokenVersion,
+            revokeSessions,
             syncedAtUtc = DateTime.UtcNow
-        }, ct);
+        };
 
+        var result = await CallRpcAsync("sync_account_status", payload, ct);
+        if (result == null && !ct.IsCancellationRequested)
+        {
+            await Task.Delay(300, ct);
+            result = await CallRpcAsync("sync_account_status", payload, ct);
+        }
+
+        return result != null;
+    }
+
+    public async Task<bool> TriggerPendingMatchRetryAsync(CancellationToken ct = default)
+    {
+        var result = await CallRpcAsync("retry_pending_match_results", new { maxBatch = 20 }, ct);
         return result != null;
     }
 

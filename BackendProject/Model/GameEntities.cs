@@ -12,6 +12,7 @@ public class Match
 {
     public Guid MatchId { get; set; }
     public string? ExternalMatchId { get; set; }
+    public string? IdempotencyKey { get; set; }
     public string GameMode { get; set; } = string.Empty;
     public string MapName { get; set; } = string.Empty;
     public string Status { get; set; } = MatchStatuses.Pending;

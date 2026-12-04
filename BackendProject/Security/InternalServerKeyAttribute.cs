@@ -7,6 +7,10 @@ using Microsoft.Extensions.Options;
 
 namespace GameBackend.Security;
 
+/// <summary>
+/// Filter xác thực các request nội bộ từ Nakama sang GameBackend bằng header X-Server-Key
+/// (so sánh constant-time bằng CryptographicOperations.FixedTimeEquals chống timing attack).
+/// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class InternalServerKeyAttribute : Attribute, IAsyncActionFilter
 {
@@ -14,10 +18,15 @@ public sealed class InternalServerKeyAttribute : Attribute, IAsyncActionFilter
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var options = context.HttpContext.RequestServices
-            .GetRequiredService<IOptions<NakamaOptions>>().Value;
+        var services = context.HttpContext.RequestServices;
+        var options = services.GetRequiredService<IOptions<NakamaOptions>>().Value;
+        var configuration = services.GetRequiredService<IConfiguration>();
 
-        if (string.IsNullOrWhiteSpace(options.InternalSyncKey))
+        var expectedKey = !string.IsNullOrWhiteSpace(options.InternalSyncKey)
+            ? options.InternalSyncKey
+            : configuration["InternalSyncKey"] ?? Environment.GetEnvironmentVariable("INTERNAL_SYNC_KEY");
+
+        if (string.IsNullOrWhiteSpace(expectedKey))
         {
             context.Result = new ObjectResult(new { message = "InternalSyncKey chưa được cấu hình trên server." })
             {
@@ -33,16 +42,13 @@ public sealed class InternalServerKeyAttribute : Attribute, IAsyncActionFilter
             return;
         }
 
-        var expectedBytes = Encoding.UTF8.GetBytes(options.InternalSyncKey);
+        var expectedBytes = Encoding.UTF8.GetBytes(expectedKey);
         var providedBytes = Encoding.UTF8.GetBytes(providedKey.ToString());
 
         if (expectedBytes.Length != providedBytes.Length ||
             !CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
         {
-            context.Result = new ObjectResult(new { message = "Server key không hợp lệ." })
-            {
-                StatusCode = StatusCodes.Status403Forbidden
-            };
+            context.Result = new UnauthorizedObjectResult(new { message = "Invalid X-Server-Key." });
             return;
         }
 

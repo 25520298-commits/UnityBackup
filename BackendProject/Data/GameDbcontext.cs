@@ -33,12 +33,14 @@ public class GameDbContext : DbContext
             entity.HasKey(m => m.MatchId);
             entity.Property(m => m.MatchId).HasDefaultValueSql("gen_random_uuid()");
             entity.Property(m => m.ExternalMatchId).HasMaxLength(64);
+            entity.Property(m => m.IdempotencyKey).HasMaxLength(128);
             entity.Property(m => m.GameMode).HasMaxLength(32).IsRequired();
             entity.Property(m => m.MapName).HasMaxLength(64).IsRequired();
             entity.Property(m => m.Status).HasMaxLength(20).HasDefaultValue(MatchStatuses.Pending).IsRequired();
             entity.Property(m => m.StartedAt).HasDefaultValueSql("NOW()");
             // PostgreSQL yêu cầu dấu ngoặc kép "..." cho tên cột phân biệt hoa/thường trong partial index filter
             entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("\"ExternalMatchId\" IS NOT NULL");
+            entity.HasIndex(m => m.IdempotencyKey).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(m => new { m.Status, m.StartedAt });
         });
 
@@ -56,13 +58,14 @@ public class GameDbContext : DbContext
             entity.HasIndex(p => p.UserId);
         });
 
-        // Bảng Seasons: định nghĩa các mùa giải xếp hạng
+        // Bảng Seasons: định nghĩa các mùa giải xếp hạng (chỉ tối đa 1 season active cùng lúc)
         modelBuilder.Entity<Season>(entity =>
         {
             entity.HasKey(s => s.SeasonId);
             entity.Property(s => s.Name).HasMaxLength(64).IsRequired();
             entity.Property(s => s.StartAt).HasDefaultValueSql("NOW()");
             entity.Property(s => s.IsActive).HasDefaultValue(true);
+            entity.HasIndex(s => s.IsActive).IsUnique().HasFilter("\"IsActive\" = true");
         });
 
         // Bảng PlayerRatings: khóa chính tổng hợp (UserId, SeasonId, QueueType) và index giảm dần theo Rating để query top leaderboard
@@ -88,7 +91,7 @@ public class GameDbContext : DbContext
             entity.Property(c => c.ChannelType).HasMaxLength(20).IsRequired();
             entity.Property(c => c.ReferenceId).HasMaxLength(64);
             entity.Property(c => c.CreatedAt).HasDefaultValueSql("NOW()");
-            entity.HasIndex(c => new { c.ChannelType, c.ReferenceId });
+            entity.HasIndex(c => new { c.ChannelType, c.ReferenceId }).IsUnique();
         });
 
         // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt để lấy tin nhắn mới nhất

@@ -1,6 +1,49 @@
 @GameBackend_HostAddress = http://localhost:5259
+@Token = <PASTE_JWT_TOKEN>
+@RefreshToken = <PASTE_REFRESH_TOKEN>
+@InternalSyncKey = <YOUR_INTERNAL_SYNC_KEY>
 
-GET {{GameBackend_HostAddress}}/weatherforecast/
+### 1. Health check
+GET {{GameBackend_HostAddress}}/health
 Accept: application/json
 
-###
+### 2. Đăng ký tài khoản mới
+POST {{GameBackend_HostAddress}}/api/Auth/register
+Content-Type: application/json
+
+{
+  "email": "player1@example.com",
+  "username": "PlayerOne",
+  "password": "Password123!"
+}
+
+### 3. Đăng nhập (trả về JWT + RefreshToken + Nakama + PlayFab)
+POST {{GameBackend_HostAddress}}/api/Auth/login
+Content-Type: application/json
+
+{
+  "email": "player1@example.com",
+  "password": "Password123!"
+}
+
+### 4. Lấy thông tin tài khoản hiện tại (/me)
+GET {{GameBackend_HostAddress}}/api/Auth/me
+Authorization: Bearer {{Token}}
+
+### 5. Làm mới JWT bằng Refresh Token
+POST {{GameBackend_HostAddress}}/api/Auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{RefreshToken}}"
+}
+
+### 6. Nakama Internal Sync - Verify Account
+POST {{GameBackend_HostAddress}}/api/internal/sync/verify-account
+Content-Type: application/json
+X-Server-Key: {{InternalSyncKey}}
+
+{
+  "nakamaUserId": "00000000-0000-0000-0000-000000000000",
+  "clientIp": "127.0.0.1"
+}

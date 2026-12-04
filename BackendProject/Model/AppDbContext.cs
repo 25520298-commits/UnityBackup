@@ -22,6 +22,8 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<User>(entity =>
         {
+            entity.Property(u => u.LastLoginIp).HasMaxLength(45);
+            entity.Property(u => u.LastLoginAt);
             entity.ToTable("Users");
             entity.HasKey(u => u.Id);
 
@@ -60,6 +62,11 @@ public class AppDbContext : DbContext
             entity.Property(u => u.ResetTokenExpiry)
                 .HasColumnName("ResetTokenExpiresAt");
 
+            entity.Property(u => u.ResetTokenFailedAttempts)
+                .HasDefaultValue(0)
+                .ValueGeneratedNever()
+                .IsRequired();
+
             // Dùng ValueGeneratedNever để EF Core luôn gửi giá trị từ ứng dụng, tránh ghi đè ngoài ý muốn bởi sentinel của bool/int
             entity.Property(u => u.TokenVersion)
                 .HasDefaultValue(1)
@@ -71,12 +78,19 @@ public class AppDbContext : DbContext
                 .ValueGeneratedNever()
                 .IsRequired();
 
-            // Ràng buộc duy nhất cho Email và Username để chống đăng ký trùng ở mức DB
+            // Ràng buộc duy nhất cho Email, Username, NakamaUserId và index tìm kiếm RefreshTokenHash
             entity.HasIndex(u => u.Email)
                 .IsUnique();
 
             entity.HasIndex(u => u.Username)
                 .IsUnique();
+
+            entity.HasIndex(u => u.NakamaUserId)
+                .IsUnique()
+                .HasFilter("\"NakamaUserId\" IS NOT NULL");
+
+            entity.HasIndex(u => u.RefreshTokenHash)
+                .HasFilter("\"RefreshTokenHash\" IS NOT NULL");
         });
     }
 }
