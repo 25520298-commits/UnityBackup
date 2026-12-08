@@ -1,0 +1,41 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3f8b352ccaa0ce4479865034254beab5, type: 3}
+  m_Name: Weapon_HK_MP5
+  m_EditorClassIdentifier: Assembly-CSharp::WeaponData
+  weaponId: hk_mp5
+  weaponName: HK MP5
+  subtitle: "High ROF \u2022 Close-Mid Mobility"
+  category: 1
+  price: 1500
+  weaponPrefab: {fileID: 2855816089889277477, guid: 1fd930a48e8659c4ca2bb28f913b3182, type: 3}
+  overrideMaterial: {fileID: 2100000, guid: 7deee5839bc8b104286b06c6268d459a, type: 2}
+  damage: 20
+  headshotMultiplier: 1.8
+  baseSpread: 0.7
+  maxSpread: 5.5
+  spreadIncreasePerShot: 0.35
+  spreadDecreaseRate: 9
+  timeBetweenBullets: 0.085
+  isAutomatic: 1
+  bulletsPerShot: 1
+  magazineSize: 30
+  maxReserveAmmo: 120
+  reloadTime: 1.8
+  recoilKickBack: -0.09
+  recoilKickUp: -5.5
+  bulletSpeed: 175
+  localPositionOffset: {x: -0, y: -0.02, z: -0}
+  localRotationOffset: {x: 0, y: -90, z: 0}
+  localScale: {x: 0.66515565, y: 0.66515565, z: 0.66515565}
+  muzzleLocalOffset: {x: 0, y: 0.006235958, z: 0.255}
+  autoComputeMuzzleFromBounds: 1

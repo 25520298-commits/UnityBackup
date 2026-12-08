@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using UnityEngine;
 using UnityEngine.AI;
@@ -16,17 +17,23 @@ public class EnemyController : MonoBehaviour
 
     [Header("Target & Raycast")]
     public Transform player;
-    public LayerMask obstacleMask; 
-    public Transform eyePoint; 
+    public LayerMask obstacleMask;
+    public Transform eyePoint;
 
-    [Header("Health Settings")]
-    [SerializeField] private float maxHealth = 30f; 
+    [Header("Health & Death Settings")]
+    [SerializeField] private float maxHealth = 50f;
     [SerializeField] private float iframeDuration = 0.2f;
+    [SerializeField] private float deathAnimationDuration = 1.35f;
 
     private NavMeshAgent agent;
     private Renderer rend;
     private Collider col;
+    private Collider[] allColliders;
     private Color originalColor;
+
+    private SweetPotatoVisualController visualController;
+    private FloatingWeaponController floatingWeapon;
+    private EnemyShooting enemyShooting;
 
     private float currentHealth;
     private float waitTime;
@@ -36,11 +43,19 @@ public class EnemyController : MonoBehaviour
     public bool IsDead => isDead;
     public Transform Player => player;
 
+    public static event Action<float> OnEnemyHit;
+    public static event Action<float, bool> OnEnemyHitDetailed;
+    public static event Action OnEnemyKilled;
+
     void Start()
     {
         agent = GetComponent<NavMeshAgent>();
         rend = GetComponent<Renderer>();
         col = GetComponent<Collider>();
+        allColliders = GetComponentsInChildren<Collider>(true);
+        visualController = GetComponentInChildren<SweetPotatoVisualController>(true);
+        floatingWeapon = GetComponentInChildren<FloatingWeaponController>(true);
+        enemyShooting = GetComponent<EnemyShooting>();
 
         if (agent == null)
         {
@@ -51,7 +66,7 @@ public class EnemyController : MonoBehaviour
 
         agent.speed = speed;
         agent.stoppingDistance = 1f;
-        currentHealth = maxHealth; 
+        currentHealth = maxHealth;
 
         if (eyePoint == null) eyePoint = transform;
 
@@ -72,14 +87,16 @@ public class EnemyController : MonoBehaviour
         SetNewWanderTarget();
     }
 
-    void Update() 
+    void Update()
     {
         if (isDead || player == null) return;
+        if (agent == null || !agent.enabled || !agent.isOnNavMesh) return;
 
         float distanceToPlayer = Vector3.Distance(transform.position, player.position);
 
         if (distanceToPlayer < lineOfSight && CanSeePlayer())
         {
+            agent.isStopped = false;
             agent.SetDestination(player.position);
         }
         else
@@ -110,10 +127,10 @@ public class EnemyController : MonoBehaviour
 
     private void SetNewWanderTarget()
     {
-        Vector3 randomDirection = Random.insideUnitSphere * 10f;
+        if (agent == null || !agent.enabled || !agent.isOnNavMesh) return;
+        Vector3 randomDirection = UnityEngine.Random.insideUnitSphere * 10f;
         randomDirection += transform.position;
-        NavMeshHit hit;
-        if (NavMesh.SamplePosition(randomDirection, out hit, 10f, 1))
+        if (NavMesh.SamplePosition(randomDirection, out NavMeshHit hit, 10f, 1))
         {
             agent.SetDestination(hit.position);
             if (moveSpots != null) moveSpots.position = hit.position;
@@ -122,40 +139,43 @@ public class EnemyController : MonoBehaviour
 
     private void OnTriggerEnter(Collider hitInfo)
     {
-        // --- DEBUG LOG: Kiểm tra xem Enemy có bị bắn trúng không ---
-        Debug.Log($"<color=cyan>[Enemy] Bị chạm bởi: {hitInfo.gameObject.name} | Tag: {hitInfo.tag}</color>");
+        if (isDead || hitInfo == null) return;
 
-        if (isDead || isInvincible || hitInfo == null) return;
-        
-        // Nếu trúng đạn của Player
         if (hitInfo.CompareTag("Bullet"))
         {
-            Debug.Log("<color=green>[Enemy] Đã nhận diện đạn của Player! Tiến hành trừ máu.</color>");
-            
-            float damage = 10f; 
             Bullet playerBullet = hitInfo.GetComponent<Bullet>();
             if (playerBullet != null)
-            {
-                damage = playerBullet.damage;
-            }
+                return;
 
+            if (isInvincible) return;
+
+            Vector3 hitDir = hitInfo.transform.forward;
             Destroy(hitInfo.gameObject);
-            TakeDamage(damage);
+            TakeDamage(10f, hitInfo.transform.position, hitDir, false);
         }
     }
 
     public void TakeDamage(float damage)
     {
-        if (isDead) return;
-        
-        currentHealth -= damage;
-        Debug.Log($"<color=red>[Enemy] Nhận {damage} sát thương. Máu còn: {currentHealth}/{maxHealth}</color>");
+        TakeDamage(damage, transform.position + Vector3.up * 0.8f, -transform.forward, false);
+    }
 
-        if (currentHealth <= 0)
+    public void TakeDamage(float damage, Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot = false)
+    {
+        if (isDead) return;
+
+        currentHealth -= damage;
+        OnEnemyHit?.Invoke(damage);
+        OnEnemyHitDetailed?.Invoke(damage, isHeadshot);
+
+        if (visualController != null)
+            visualController.PlayHitReaction(hitPoint, hitDirection, isHeadshot);
+
+        if (currentHealth <= 0f)
         {
-            Die();
+            Die(hitDirection);
         }
-        else
+        else if (visualController == null && !isInvincible)
         {
             StartCoroutine(InvincibleRoutine());
         }
@@ -181,15 +201,42 @@ public class EnemyController : MonoBehaviour
         else if (rend.material.HasProperty("_BaseColor")) rend.material.SetColor("_BaseColor", color);
     }
 
-    private void Die()
+    private void Die(Vector3 hitDirection)
     {
         if (isDead) return;
         isDead = true;
-        Debug.Log($"<color=red>[Enemy] {name} đã chết!</color>");
-        
-        if (col != null) col.enabled = false;
-        if (agent != null) agent.isStopped = true;
-        Destroy(gameObject, 0.1f);
+        OnEnemyKilled?.Invoke();
+
+        if (allColliders != null)
+        {
+            for (int i = 0; i < allColliders.Length; i++)
+            {
+                if (allColliders[i] != null)
+                    allColliders[i].enabled = false;
+            }
+        }
+        else if (col != null)
+        {
+            col.enabled = false;
+        }
+
+        if (enemyShooting != null)
+            enemyShooting.enabled = false;
+
+        if (agent != null)
+        {
+            if (agent.isOnNavMesh)
+                agent.isStopped = true;
+            agent.enabled = false;
+        }
+
+        if (floatingWeapon != null)
+            floatingWeapon.SetDeadState(true);
+
+        if (visualController != null)
+            visualController.PlayDeathAnimation(hitDirection);
+
+        Destroy(gameObject, deathAnimationDuration);
     }
 
     private void OnDrawGizmos()

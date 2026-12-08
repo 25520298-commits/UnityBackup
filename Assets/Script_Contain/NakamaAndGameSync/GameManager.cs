@@ -18,42 +18,100 @@ public class GameManager : MonoBehaviour
 
     private CanvasGroup trainingMenuCanvasGroup;
     private Unity.Cinemachine.CinemachineInputAxisController inputAxisController;
-    private Shooting playerShooting; // Thêm tham chiếu đến Shooting
+    private Shooting playerShooting;
+    private TrainingManager trainingManager;
+    private GetHit playerGetHit;
 
     void Start()
     {
-        inputAxisController = FindFirstObjectByType<Unity.Cinemachine.CinemachineInputAxisController>();
-        playerShooting = FindFirstObjectByType<Shooting>(); // Tìm script Shooting
+        EnsureInputAxisController();
+        playerShooting = FindFirstObjectByType<Shooting>();
+        trainingManager = FindFirstObjectByType<TrainingManager>();
+        playerGetHit = playerShooting != null ? playerShooting.transform.root.GetComponent<GetHit>() : FindFirstObjectByType<GetHit>();
 
-        if (PlayerPrefs.HasKey("MouseSensitivity"))
-            mouseSensitivity = PlayerPrefs.GetFloat("MouseSensitivity");
-        
+        var settings = GameSettingsManager.EnsureInstance();
+        mouseSensitivity = settings.MouseSensitivity;
+        invertY = settings.InvertY;
+        settings.OnSettingsChanged += HandleGlobalSettingsChanged;
+
         if (sensitivitySlider != null)
         {
-            sensitivitySlider.value = mouseSensitivity;
+            sensitivitySlider.minValue = GameSettingsManager.MinSensitivity;
+            sensitivitySlider.maxValue = GameSettingsManager.MaxSensitivity;
+            sensitivitySlider.SetValueWithoutNotify(mouseSensitivity);
             sensitivitySlider.onValueChanged.AddListener(SetSensitivity);
         }
 
-        ApplySensitivity();
+        settings.ApplySensitivityToActiveScene();
         UpdateSensitivityText();
 
         if (trainingMenuPanel != null)
         {
             trainingMenuCanvasGroup = trainingMenuPanel.GetComponent<CanvasGroup>();
+            if (trainingMenuCanvasGroup == null)
+                trainingMenuCanvasGroup = trainingMenuPanel.AddComponent<CanvasGroup>();
             trainingMenuCanvasGroup.alpha = 0f;
             trainingMenuCanvasGroup.interactable = false;
             trainingMenuCanvasGroup.blocksRaycasts = false;
         }
 
         SetCursorState(false);
+        EnsureCameraWallCollision();
+    }
+
+    private void EnsureCameraWallCollision()
+    {
+        var vcams = FindObjectsByType<Unity.Cinemachine.CinemachineCamera>(
+            FindObjectsInactive.Include, FindObjectsSortMode.None);
+
+        int envLayer = LayerMask.NameToLayer("Environment");
+        LayerMask collideMask = envLayer >= 0 ? (1 << envLayer) : (~0 & ~(1 << 2) & ~(1 << 5));
+
+        for (int i = 0; i < vcams.Length; i++)
+        {
+            var vcam = vcams[i];
+            if (vcam == null) continue;
+
+            var deoccluder = vcam.GetComponent<Unity.Cinemachine.CinemachineDeoccluder>();
+            if (deoccluder == null)
+                deoccluder = vcam.gameObject.AddComponent<Unity.Cinemachine.CinemachineDeoccluder>();
+
+            deoccluder.CollideAgainst = collideMask;
+            deoccluder.IgnoreTag = "Player";
+            deoccluder.TransparentLayers = 0;
+            deoccluder.MinimumDistanceFromTarget = 1.5f;
+
+            var ao = deoccluder.AvoidObstacles;
+            ao.Enabled = true;
+            ao.DistanceLimit = 0f;
+            ao.MinimumOcclusionTime = 0f;
+            ao.CameraRadius = 1.25f;
+            ao.Strategy = Unity.Cinemachine.CinemachineDeoccluder.ObstacleAvoidance.ResolutionStrategy.PullCameraForward;
+            ao.MaximumEffort = 5;
+            ao.SmoothingTime = 0f;
+            ao.Damping = 0.2f;
+            ao.DampingWhenOccluded = 0f;
+            deoccluder.AvoidObstacles = ao;
+        }
+
+        if (Camera.main != null && Camera.main.nearClipPlane > 0.25f)
+            Camera.main.nearClipPlane = 0.25f;
+    }
+
+    void OnDestroy()
+    {
+        if (GameSettingsManager.Instance != null)
+            GameSettingsManager.Instance.OnSettingsChanged -= HandleGlobalSettingsChanged;
     }
 
     void Update()
     {
         if (Input.GetKeyDown(KeyCode.Escape))
         {
-            TrainingManager tm = FindFirstObjectByType<TrainingManager>();
-            if (tm != null && tm.IsPlacingModeActive) return;
+            if (BuyMenuController.IsBuyMenuOpen || BuyMenuController.WasClosedThisFrame) return;
+
+            if (trainingManager == null) trainingManager = FindFirstObjectByType<TrainingManager>();
+            if ((trainingManager != null && trainingManager.IsPlacingModeActive) || TrainingManager.WasEndedThisFrame) return;
 
             if (isMenuOpen) ResumeGame();
             else PauseGame();
@@ -62,11 +120,15 @@ public class GameManager : MonoBehaviour
 
     public void PauseGame()
     {
-        isMenuOpen = true; // Bật cờ
+        isMenuOpen = true;
         SetCursorState(true);
-        
-        // Tắt bắn khi mở Menu
-        if (playerShooting != null) playerShooting.canFire = false;
+
+        if (playerShooting == null) playerShooting = FindFirstObjectByType<Shooting>();
+        if (playerShooting != null)
+        {
+            playerShooting.CancelReload();
+            playerShooting.canFire = false;
+        }
 
         if (trainingMenuCanvasGroup != null)
         {
@@ -74,22 +136,39 @@ public class GameManager : MonoBehaviour
             trainingMenuCanvasGroup.interactable = true;
             trainingMenuCanvasGroup.blocksRaycasts = true;
             trainingMenuPanel.transform.SetAsLastSibling();
+
+            var settingsCtrl = trainingMenuPanel.GetComponent<SettingsMenuController>();
+            if (settingsCtrl != null)
+                settingsCtrl.RefreshUIFromSettings();
         }
     }
 
     public void ResumeGame()
     {
-        isMenuOpen = false; // Tắt cờ
-        SetCursorState(false);
-        
-        // Bật bắn lại khi đóng Menu
-        if (playerShooting != null) playerShooting.canFire = true;
+        isMenuOpen = false;
 
         if (trainingMenuCanvasGroup != null)
         {
             trainingMenuCanvasGroup.alpha = 0f;
             trainingMenuCanvasGroup.interactable = false;
             trainingMenuCanvasGroup.blocksRaycasts = false;
+        }
+
+        if (trainingManager == null) trainingManager = FindFirstObjectByType<TrainingManager>();
+        bool otherOverlayActive = BuyMenuController.IsBuyMenuOpen || (trainingManager != null && trainingManager.IsPlacingModeActive);
+        if (!otherOverlayActive)
+        {
+            SetCursorState(false);
+
+            if (playerShooting == null) playerShooting = FindFirstObjectByType<Shooting>();
+            if (playerGetHit == null && playerShooting != null)
+                playerGetHit = playerShooting.transform.root.GetComponent<GetHit>();
+
+            if (playerShooting != null)
+            {
+                playerShooting.SuppressFireUntilMouseRelease();
+                playerShooting.canFire = playerGetHit == null || !playerGetHit.IsDead;
+            }
         }
     }
 
@@ -100,6 +179,8 @@ public class GameManager : MonoBehaviour
 
     public void SetCursorState(bool showCursor)
     {
+        EnsureInputAxisController();
+
         if (showCursor)
         {
             Cursor.visible = true;
@@ -114,36 +195,42 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private void EnsureInputAxisController()
+    {
+        if (inputAxisController == null)
+            inputAxisController = FindFirstObjectByType<Unity.Cinemachine.CinemachineInputAxisController>(FindObjectsInactive.Include);
+    }
+
     // ==================== QUẢN LÝ ĐỘ NHẠY ====================
     public void SetSensitivity(float newSensitivity)
     {
-        mouseSensitivity = newSensitivity;
-        ApplySensitivity();
+        var settings = GameSettingsManager.EnsureInstance();
+        settings.SetMouseSensitivity(newSensitivity);
+        mouseSensitivity = settings.MouseSensitivity;
+        invertY = settings.InvertY;
         UpdateSensitivityText();
-        PlayerPrefs.SetFloat("MouseSensitivity", mouseSensitivity);
-        PlayerPrefs.Save();
+    }
+
+    private void HandleGlobalSettingsChanged()
+    {
+        if (GameSettingsManager.Instance == null) return;
+        mouseSensitivity = GameSettingsManager.Instance.MouseSensitivity;
+        invertY = GameSettingsManager.Instance.InvertY;
+        if (sensitivitySlider != null)
+            sensitivitySlider.SetValueWithoutNotify(mouseSensitivity);
+        UpdateSensitivityText();
     }
 
     private void UpdateSensitivityText()
     {
         if (sensitivityValueText != null)
         {
-            sensitivityValueText.text = $"Độ nhạy: {mouseSensitivity:F1}";
+            sensitivityValueText.text = $"{mouseSensitivity:F2}";
         }
     }
 
     private void ApplySensitivity()
     {
-        if (inputAxisController == null) return;
-
-        if (inputAxisController.Controllers.Count > 0)
-            inputAxisController.Controllers[0].Input.Gain = mouseSensitivity * sensitivityMultiplier;
-        
-        if (inputAxisController.Controllers.Count > 1)
-        {
-            float yGain = mouseSensitivity * sensitivityMultiplier;
-            if (invertY) yGain *= -1f;
-            inputAxisController.Controllers[1].Input.Gain = yGain;
-        }
+        GameSettingsManager.EnsureInstance().ApplySensitivityToActiveScene();
     }
 }

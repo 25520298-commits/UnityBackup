@@ -1,0 +1,41 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3f8b352ccaa0ce4479865034254beab5, type: 3}
+  m_Name: Weapon_M16A1
+  m_EditorClassIdentifier: Assembly-CSharp::WeaponData
+  weaponId: m16a1
+  weaponName: M16A1
+  subtitle: "Balanced Rifle \u2022 Low Spread"
+  category: 2
+  price: 2900
+  weaponPrefab: {fileID: 3852799265655734254, guid: 6c7859e017cea78489d643b95bb38ec3, type: 3}
+  overrideMaterial: {fileID: 2100000, guid: 7deee5839bc8b104286b06c6268d459a, type: 2}
+  damage: 30
+  headshotMultiplier: 2.2
+  baseSpread: 0.35
+  maxSpread: 4.2
+  spreadIncreasePerShot: 0.28
+  spreadDecreaseRate: 9.5
+  timeBetweenBullets: 0.1
+  isAutomatic: 1
+  bulletsPerShot: 1
+  magazineSize: 30
+  maxReserveAmmo: 90
+  reloadTime: 2
+  recoilKickBack: -0.11
+  recoilKickUp: -6.5
+  bulletSpeed: 215
+  localPositionOffset: {x: -0, y: -0.02, z: -0}
+  localRotationOffset: {x: 0, y: -90, z: 0}
+  localScale: {x: 0.64906347, y: 0.64906347, z: 0.64906347}
+  muzzleLocalOffset: {x: 0, y: 0.004512494, z: 0.33999997}
+  autoComputeMuzzleFromBounds: 1

@@ -19,15 +19,35 @@ public class TrainingManager : MonoBehaviour
     public LayerMask groundLayer;    
     public Material ghostMaterial;   
 
+    [Header("Optional Hotkeys & Actions")]
+    public Button clearBotsButton;
+    public KeyCode spawnBotKey = KeyCode.G;
+    public KeyCode clearBotsKey = KeyCode.X;
+
     private List<EnemyController> enemies = new List<EnemyController>();
     
     public bool IsPlacingModeActive { get; private set; } = false;
+    private static int _lastEndedFrame = -1;
+    public static bool WasEndedThisFrame => _lastEndedFrame == Time.frameCount;
+
+    public int ActiveBotCount
+    {
+        get
+        {
+            enemies.RemoveAll(e => e == null);
+            return enemies.Count;
+        }
+    }
     private GameObject ghostEnemy = null;
     private GameManager gameManager;
+    private Shooting playerShooting;
+    private GetHit playerGetHit;
 
     void Start()
     {
         gameManager = FindFirstObjectByType<GameManager>();
+        playerShooting = FindFirstObjectByType<Shooting>();
+        playerGetHit = playerShooting != null ? playerShooting.transform.root.GetComponent<GetHit>() : FindFirstObjectByType<GetHit>();
         FindAllEnemies();
 
         // --- TỰ ĐỘNG GẮN SỰ KIỆN CHO CÁC NÚT BẤM VÀ TOGGLE ---
@@ -35,6 +55,7 @@ public class TrainingManager : MonoBehaviour
         if (shootToggle != null) shootToggle.onValueChanged.AddListener(ToggleShooting);
         
         if (spawnButton != null) spawnButton.onClick.AddListener(StartPlacingMode);
+        if (clearBotsButton != null) clearBotsButton.onClick.AddListener(ClearAllEnemies);
         if (closeButton != null) closeButton.onClick.AddListener(CloseMenu);
         if (exitButton != null) exitButton.onClick.AddListener(ExitToMainMenu);
 
@@ -45,12 +66,21 @@ public class TrainingManager : MonoBehaviour
 
     void Update()
     {
+        if (BuyMenuController.IsBuyMenuOpen) return;
+
         if (IsPlacingModeActive)
         {
             UpdateGhostPosition();
 
             if (Input.GetMouseButtonDown(0)) PlaceEnemy();
-            if (Input.GetMouseButtonDown(1)) CancelPlacingMode();
+            if (Input.GetMouseButtonDown(1) || Input.GetKeyDown(KeyCode.Escape)) CancelPlacingMode();
+            return;
+        }
+
+        if (gameManager == null || !gameManager.isMenuOpen)
+        {
+            if (Input.GetKeyDown(spawnBotKey)) StartPlacingMode();
+            if (Input.GetKeyDown(clearBotsKey)) ClearAllEnemies();
         }
     }
 
@@ -71,9 +101,24 @@ public class TrainingManager : MonoBehaviour
     {
         if (enemyPrefab == null) return;
 
-        gameManager.CloseMenuFromScript(); // Ẩn menu
-        gameManager.SetCursorState(true);  // Hiện chuột
-        
+        if (gameManager != null)
+        {
+            gameManager.CloseMenuFromScript(); // Ẩn menu
+            gameManager.SetCursorState(true);  // Hiện chuột
+        }
+        else
+        {
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
+        }
+
+        if (playerShooting == null) playerShooting = FindFirstObjectByType<Shooting>();
+        if (playerShooting != null)
+        {
+            playerShooting.CancelReload();
+            playerShooting.canFire = false;
+        }
+
         ghostEnemy = Instantiate(enemyPrefab);
         DisableGhostComponents(ghostEnemy);
 
@@ -83,8 +128,10 @@ public class TrainingManager : MonoBehaviour
     private void UpdateGhostPosition()
     {
         if (ghostEnemy == null) return;
+        Camera cam = Camera.main;
+        if (cam == null) return;
 
-        Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
+        Ray ray = cam.ScreenPointToRay(Input.mousePosition);
         RaycastHit hit;
 
         if (Physics.Raycast(ray, out hit, 100f, groundLayer))
@@ -99,31 +146,67 @@ public class TrainingManager : MonoBehaviour
 
         CreateRealEnemy(ghostEnemy.transform.position);
         Destroy(ghostEnemy);
-        IsPlacingModeActive = false;
-
-        gameManager.SetCursorState(false); // Khóa chuột lại
+        EndPlacingMode();
     }
 
     private void CancelPlacingMode()
     {
         if (ghostEnemy != null) Destroy(ghostEnemy);
+        EndPlacingMode();
+    }
+
+    private void EndPlacingMode()
+    {
         IsPlacingModeActive = false;
-        gameManager.SetCursorState(false);
+        _lastEndedFrame = Time.frameCount;
+
+        bool menuStillOpen = (gameManager != null && gameManager.isMenuOpen) || BuyMenuController.IsBuyMenuOpen;
+        if (!menuStillOpen)
+        {
+            if (gameManager != null)
+            {
+                gameManager.SetCursorState(false); // Khóa chuột lại
+            }
+            else
+            {
+                Cursor.visible = false;
+                Cursor.lockState = CursorLockMode.Locked;
+            }
+
+            if (playerShooting == null) playerShooting = FindFirstObjectByType<Shooting>();
+            if (playerGetHit == null && playerShooting != null)
+                playerGetHit = playerShooting.transform.root.GetComponent<GetHit>();
+
+            if (playerShooting != null)
+            {
+                playerShooting.SuppressFireUntilMouseRelease();
+                playerShooting.canFire = playerGetHit == null || !playerGetHit.IsDead;
+            }
+        }
     }
 
     private void DisableGhostComponents(GameObject ghost)
     {
         var controller = ghost.GetComponent<EnemyController>();
         if (controller != null) controller.enabled = false;
-        
+
         var shooting = ghost.GetComponent<EnemyShooting>();
         if (shooting != null) shooting.enabled = false;
-        
+
         var agent = ghost.GetComponent<UnityEngine.AI.NavMeshAgent>();
         if (agent != null) agent.enabled = false;
-        
-        var collider = ghost.GetComponent<Collider>();
-        if (collider != null) collider.enabled = false;
+
+        Collider[] cols = ghost.GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < cols.Length; i++)
+        {
+            if (cols[i] != null) cols[i].enabled = false;
+        }
+
+        FloatingWeaponController[] fws = ghost.GetComponentsInChildren<FloatingWeaponController>(true);
+        for (int i = 0; i < fws.Length; i++)
+        {
+            if (fws[i] != null) fws[i].enabled = false;
+        }
 
         if (ghostMaterial != null)
         {
@@ -168,6 +251,23 @@ public class TrainingManager : MonoBehaviour
                 var shooting = enemy.GetComponent<EnemyShooting>(); 
                 if (shooting != null) shooting.enabled = isOn;
             }
+        }
+    }
+
+    public void ClearAllEnemies()
+    {
+        for (int i = enemies.Count - 1; i >= 0; i--)
+        {
+            if (enemies[i] != null)
+                Destroy(enemies[i].gameObject);
+        }
+        enemies.Clear();
+
+        GameObject[] tagged = GameObject.FindGameObjectsWithTag("Enemy");
+        for (int i = 0; i < tagged.Length; i++)
+        {
+            if (tagged[i] != null)
+                Destroy(tagged[i]);
         }
     }
 

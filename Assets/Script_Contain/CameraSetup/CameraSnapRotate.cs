@@ -7,14 +7,17 @@ public class CameraSnapRotate : MonoBehaviour
     public float rotateSpeed = 2f; // Tốc độ xoay mượt
 
     private CinemachinePanTilt panTilt;
+    private GameManager gameManager;
     private float targetPanValue;
     private float currentPanValue;
+    private bool isSnapping;
 
     void Start()
     {
         // Lấy component Pan Tilt trên Camera
         panTilt = GetComponent<CinemachinePanTilt>();
-        
+        gameManager = FindFirstObjectByType<GameManager>();
+
         if (panTilt != null)
         {
             // Lấy giá trị xoay hiện tại
@@ -31,16 +34,26 @@ public class CameraSnapRotate : MonoBehaviour
     {
         if (panTilt == null) return;
 
-        // Nếu bấm E, cộng thêm góc xoay
-        if (Input.GetKeyDown(KeyCode.E))
+        bool menuOpen = BuyMenuController.IsBuyMenuOpen || (gameManager != null && gameManager.isMenuOpen);
+
+        // Nếu bấm E khi không mở UI, đồng bộ từ trục hiện tại rồi snap thêm góc
+        if (!menuOpen && Input.GetKeyDown(KeyCode.E))
         {
-            targetPanValue += snapAngle;
+            currentPanValue = panTilt.PanAxis.Value;
+            targetPanValue = currentPanValue + snapAngle;
+            isSnapping = true;
         }
 
-        // Làm mượt giá trị xoay
-        currentPanValue = Mathf.Lerp(currentPanValue, targetPanValue, Time.deltaTime * rotateSpeed);
+        if (!isSnapping) return;
 
-        // Gán giá trị ngược lại vào Pan Tilt của Cinemachine
+        currentPanValue = Mathf.Lerp(currentPanValue, targetPanValue, Time.deltaTime * rotateSpeed);
+        if (Mathf.Abs(targetPanValue - currentPanValue) < 0.05f)
+        {
+            currentPanValue = targetPanValue;
+            isSnapping = false;
+        }
+
+        // Chỉ ghi vào PanAxis khi đang snap để không đụng độ chuột quay tự do
         panTilt.PanAxis.Value = currentPanValue;
     }
 }
