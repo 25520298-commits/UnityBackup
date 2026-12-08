@@ -1,0 +1,15 @@
+bin/
+obj/
+publish/
+publish*/
+*.zip
+*.db
+*.db-shm
+*.db-wal
+.vs/
+.idea/
+.proxyai/
+appsettings.Development.json
+appsettings.Production.json
+appsettings.json
+meow@*

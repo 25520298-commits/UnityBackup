@@ -1,0 +1,17 @@
+# Systemd unit mẫu cho GameBackend trên Ubuntu VPS
+# Đặt file tại: /etc/systemd/system/gamebackend.service
+[Unit]
+Description=GameBackend ASP.NET Core API
+After=network.target docker.service
+
+[Service]
+WorkingDirectory=/var/www/gamebackend
+ExecStart=/usr/bin/dotnet /var/www/gamebackend/GameBackend.dll
+Restart=always
+RestartSec=5
+SyslogIdentifier=gamebackend
+User=www-data
+EnvironmentFile=/var/www/gamebackend/.env
+
+[Install]
+WantedBy=multi-user.target

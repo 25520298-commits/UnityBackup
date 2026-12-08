@@ -1,0 +1,10 @@
+node_modules/
+build/
+dist/
+.idea/
+.vscode/
+postgres_data/
+pgdata/
+data/db/
+*.log
+.env

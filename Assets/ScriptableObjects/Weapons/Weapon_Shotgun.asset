@@ -1,0 +1,41 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3f8b352ccaa0ce4479865034254beab5, type: 3}
+  m_Name: Weapon_Shotgun
+  m_EditorClassIdentifier: Assembly-CSharp::WeaponData
+  weaponId: shotgun
+  weaponName: Combat Shotgun
+  subtitle: "6 Pellets \u2022 Devastating Close"
+  category: 3
+  price: 1800
+  weaponPrefab: {fileID: -6689036041284674117, guid: 04d9ebc4f91432d45bccfee3ee640480, type: 3}
+  overrideMaterial: {fileID: 0}
+  damage: 16
+  headshotMultiplier: 1.8
+  baseSpread: 2.2
+  maxSpread: 6.5
+  spreadIncreasePerShot: 1.4
+  spreadDecreaseRate: 6.5
+  timeBetweenBullets: 0.78
+  isAutomatic: 0
+  bulletsPerShot: 6
+  magazineSize: 8
+  maxReserveAmmo: 32
+  reloadTime: 2.2
+  recoilKickBack: -0.22
+  recoilKickUp: -14
+  bulletSpeed: 175
+  localPositionOffset: {x: 0.08090454, y: -0.019999988, z: 0.010032296}
+  localRotationOffset: {x: 0, y: -90, z: 0}
+  localScale: {x: 0.011472735, y: 0.011472735, z: 0.011472735}
+  muzzleLocalOffset: {x: 0, y: -0.014405142, z: 0.31999996}
+  autoComputeMuzzleFromBounds: 1

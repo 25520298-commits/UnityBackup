@@ -107,3 +107,16 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Backend & Nakama
+BackendProject/bin/
+BackendProject/obj/
+BackendProject/publish*/
+BackendProject/*.zip
+BackendProject/meow@*
+BackendProject/appsettings.json
+BackendProject/appsettings.Development.json
+BackendProject/appsettings.Production.json
+NakamaBackend/.idea/
+NakamaBackend/node_modules/
+NakamaBackend/build/

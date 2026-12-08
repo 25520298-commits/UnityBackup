@@ -13,6 +13,7 @@ GameObject:
   - component: {fileID: 4692295260936764959}
   - component: {fileID: 8842835433602123757}
   - component: {fileID: 1414217812720286585}
+  - component: {fileID: 9009593740596743559}
   m_Layer: 0
   m_Name: Bullet
   m_TagString: Bullet
@@ -106,7 +107,10 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::Bullet
   speed: 300
   lifetime: 7
-  damage: 10
+  damage: 25
+  headshotMultiplier: 2
+  hitRadius: 0.08
+  ownerRoot: {fileID: 0}
   modelRotationOffset: {x: 0, y: 0, z: 0}
   glowColor: {r: 1, g: 0.92156863, b: 0.015686275, a: 1}
   trailTime: 0.3
@@ -125,9 +129,36 @@ BoxCollider:
     serializedVersion: 2
     m_Bits: 0
   m_LayerOverridePriority: 0
-  m_IsTrigger: 0
+  m_IsTrigger: 1
   m_ProvidesContacts: 0
   m_Enabled: 1
   serializedVersion: 3
   m_Size: {x: 1, y: 1, z: 1}
   m_Center: {x: 0, y: 0, z: 0}
+--- !u!54 &9009593740596743559
+Rigidbody:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3308795198984301107}
+  serializedVersion: 5
+  m_Mass: 1
+  m_LinearDamping: 0
+  m_AngularDamping: 0.05
+  m_CenterOfMass: {x: 0, y: 0, z: 0}
+  m_InertiaTensor: {x: 1, y: 1, z: 1}
+  m_InertiaRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ImplicitCom: 1
+  m_ImplicitTensor: 1
+  m_UseGravity: 0
+  m_IsKinematic: 1
+  m_Interpolate: 0
+  m_Constraints: 0
+  m_CollisionDetection: 2

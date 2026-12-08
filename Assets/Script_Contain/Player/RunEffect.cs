@@ -3,17 +3,22 @@ using UnityEngine;
 public class RunEffect : MonoBehaviour
 {
     private Controller controller;
-    
+    private Rigidbody rb;
+    private GetHit getHit;
+    private SweetPotatoVisualController visualController;
+
     [Header("Run Dust Effect")]
-    public ParticleSystem dustParticles; // Kéo object RunDustEffect vào đây
+    public ParticleSystem dustParticles;
 
     void Start()
     {
         controller = GetComponent<Controller>();
-        
+        rb = GetComponent<Rigidbody>();
+        getHit = GetComponent<GetHit>();
+        visualController = GetComponentInChildren<SweetPotatoVisualController>(true);
+
         if (dustParticles != null)
         {
-            // Tắt hiệu ứng lúc mới vào game
             var emission = dustParticles.emission;
             emission.enabled = false;
         }
@@ -21,27 +26,36 @@ public class RunEffect : MonoBehaviour
 
     void Update()
     {
-        if (controller == null || dustParticles == null) return;
+        if (dustParticles == null) return;
 
-        // Lấy module phát hạt (Emission)
+        bool isDead = (getHit != null && getHit.IsDead) || (visualController != null && visualController.IsDead);
+        bool isMoving = false;
+        if (!isDead)
+        {
+            if (rb != null)
+            {
+                Vector3 v = rb.linearVelocity;
+                v.y = 0f;
+                isMoving = v.sqrMagnitude > 0.25f;
+            }
+            else if (controller != null)
+            {
+                isMoving = controller.IsRunning;
+            }
+        }
+
         var emission = dustParticles.emission;
-
-        // Nếu đang chạy -> Bật phát hạt
-        if (controller.IsRunning)
+        if (isMoving)
         {
             if (!emission.enabled)
             {
                 emission.enabled = true;
-                dustParticles.Play(); // Đảm bảo nó đang chạy
+                dustParticles.Play();
             }
         }
-        // Nếu không chạy -> Tắt phát hạt
-        else
+        else if (emission.enabled)
         {
-            if (emission.enabled)
-            {
-                emission.enabled = false;
-            }
+            emission.enabled = false;
         }
     }
 }
