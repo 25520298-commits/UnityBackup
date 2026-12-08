@@ -22,13 +22,6 @@ public class User
     [Column("ResetTokenExpiresAt")]
     public DateTime? ResetTokenExpiry { get; set; }
 
-    public int ResetTokenFailedAttempts { get; set; } = 0;
-
     public int TokenVersion { get; set; } = 1;
     public bool IsActive { get; set; } = true;
-    [MaxLength(45)]
-    public string? LastLoginIp { get; set; }
-
-    // Thời điểm đăng nhập / xác thực gần nhất (UTC)
-    public DateTime? LastLoginAt { get; set; }
 }

@@ -1,6 +1,5 @@
 ﻿using GameBackend.Data;
 using GameBackend.Models;
-using GameBackend.Security;
 using GameBackend.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -8,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GameBackend.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/game")]
 public class GameHubController : ControllerBase
@@ -34,7 +34,6 @@ public class GameHubController : ControllerBase
         int? WinnerUserId,
         List<ParticipantResultDto> Results);
 
-    [InternalServerKey]
     [HttpPost("matches")]
     public async Task<IActionResult> CreateMatch([FromBody] CreateMatchRequest request, CancellationToken ct)
     {
@@ -93,7 +92,6 @@ public class GameHubController : ControllerBase
         });
     }
 
-    [InternalServerKey]
     [HttpPost("matches/complete")]
     public async Task<IActionResult> CompleteMatch([FromBody] CompleteMatchRequest request, CancellationToken ct)
     {
@@ -128,7 +126,6 @@ public class GameHubController : ControllerBase
         }
     }
 
-    [Authorize]
     [HttpGet("leaderboard")]
     public async Task<IActionResult> GetLeaderboard(
         [FromQuery] int seasonId,

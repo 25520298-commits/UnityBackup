@@ -69,14 +69,11 @@ namespace GameBackend.Controllers
                    user.ResetTokenExpiry.Value <= utcNow;
         }
 
-        private async Task ClearResetTokenAsync(User user, bool saveChanges = true)
+        private async Task ClearResetTokenAsync(User user)
         {
             user.ResetToken = null;
             user.ResetTokenExpiry = null;
-            user.ResetTokenFailedAttempts = 0;
-
-            if (saveChanges)
-                await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync();
         }
 
         private (string? Server, int Port, string? SenderName, string? SenderEmail, string? AppPassword) GetEmailSettings()
@@ -115,7 +112,7 @@ namespace GameBackend.Controllers
             if (await _context.Users.AnyAsync(u => u.Username == normalizedUsername))
                 return Conflict(new { message = "Tên người dùng đã tồn tại!" });
 
-            // Khởi tạo User mới với TokenVersion = 1, IsActive = true và lưu vết IP đăng ký
+            // Khởi tạo User mới với TokenVersion = 1 và IsActive = true
             var user = new User
             {
                 Id = await GenerateUniqueSixDigitIdAsync(),
@@ -123,9 +120,7 @@ namespace GameBackend.Controllers
                 Username = normalizedUsername,
                 PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
                 TokenVersion = 1,
-                IsActive = true,
-                LastLoginIp = GetClientIpAddress(),
-                LastLoginAt = DateTime.UtcNow
+                IsActive = true
             };
 
             // Thử lại tối đa 5 lần nếu xảy ra race-condition trùng UserId 6 chữ số hoặc unique constraint
@@ -157,13 +152,12 @@ namespace GameBackend.Controllers
                 new { message = "Hệ thống đang bận khi tạo tài khoản, vui lòng thử lại." });
         }
 
-        // ==================== 2. API ĐĂNG NHẬP (SONG SONG NAKAMA & PLAYFAB) ====================
+        // ==================== 2. API ĐĂNG NHẬP (GỘP LUỒNG NAKAMA & PLAYFAB) ====================
         [HttpPost("login")]
         public async Task<IActionResult> Login([FromBody] LoginRequest request)
         {
-            var ct = HttpContext.RequestAborted;
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
-            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail, ct);
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
 
             if (user == null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
                 return Unauthorized(new { message = "Sai email hoặc mật khẩu!" });
@@ -172,71 +166,27 @@ namespace GameBackend.Controllers
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Tài khoản đã bị vô hiệu hóa!" });
 
             // Hỗ trợ cả PlayFab:SecretKey (chuẩn) và PlayFab:DeveloperSecretKey (legacy user-secrets)
-            var playFabEnabled = _configuration.GetValue<bool?>("PlayFab:Enabled") ?? true;
             var titleId = _configuration["PlayFab:TitleId"];
             var secretKey = _configuration["PlayFab:SecretKey"] ?? _configuration["PlayFab:DeveloperSecretKey"];
-            var canCallPlayFab = playFabEnabled &&
-                                 !string.IsNullOrWhiteSpace(titleId) &&
-                                 !string.IsNullOrWhiteSpace(secretKey);
 
-            // Chạy song song Nakama & PlayFab (PlayFab lỗi/timeout không làm sập đăng nhập)
-            var nakamaTask = _nakamaService.EnsureNakamaAccountAsync(user, ct);
-            var playFabTask = canCallPlayFab
-                ? LoginPlayFabAsync(user.Id, titleId!, secretKey!, ct)
-                : Task.FromResult<PlayFabLoginResult?>(null);
+            if (string.IsNullOrWhiteSpace(titleId) || string.IsNullOrWhiteSpace(secretKey))
+                return StatusCode(500, new { message = "Thiếu cấu hình PlayFab TitleId hoặc SecretKey." });
 
-            await Task.WhenAll(nakamaTask, playFabTask);
-
-            var nakamaSession = await nakamaTask;
-            var playFabResult = await playFabTask;
-
+            // Bước A: Đồng bộ / khởi tạo tài khoản bên Nakama qua custom ID (gb_{UserId})
+            var nakamaSession = await _nakamaService.EnsureNakamaAccountAsync(user, HttpContext.RequestAborted);
             if (nakamaSession != null &&
                 !string.IsNullOrWhiteSpace(nakamaSession.NakamaUserId) &&
                 Guid.TryParse(nakamaSession.NakamaUserId, out var parsedNakamaId) &&
                 user.NakamaUserId != parsedNakamaId)
             {
                 user.NakamaUserId = parsedNakamaId;
+                await _context.SaveChangesAsync(HttpContext.RequestAborted);
             }
 
-            if (playFabResult != null &&
-                !string.IsNullOrWhiteSpace(playFabResult.PlayFabId) &&
-                user.PlayFabId != playFabResult.PlayFabId)
-            {
-                user.PlayFabId = playFabResult.PlayFabId;
-            }
-
-            // Cập nhật IP, thời gian đăng nhập và cấp Refresh Token mới (gom 1 lần SaveChangesAsync)
-            user.LastLoginIp = GetClientIpAddress();
-            user.LastLoginAt = DateTime.UtcNow;
-            var rawRefreshToken = IssueRefreshToken(user);
-            await _context.SaveChangesAsync(ct);
-
-            // Sinh JWT nội bộ của GameBackend (kèm token_version để hỗ trợ thu hồi phiên)
+            // Bước B: Sinh JWT nội bộ của GameBackend (kèm token_version để hỗ trợ thu hồi phiên)
             var jwtToken = GenerateJwtToken(user);
 
-            return Ok(new
-            {
-                token = jwtToken,
-                refreshToken = rawRefreshToken,
-                userId = user.Id,
-                username = user.Username,
-                nakamaConnected = nakamaSession != null,
-                nakamaUserId = user.NakamaUserId?.ToString() ?? nakamaSession?.NakamaUserId,
-                nakamaToken = nakamaSession?.Token,
-                nakamaRefreshToken = nakamaSession?.RefreshToken,
-                playFabConnected = playFabResult != null,
-                playFabId = user.PlayFabId ?? playFabResult?.PlayFabId,
-                sessionTicket = playFabResult?.SessionTicket,
-                entityToken = playFabResult?.EntityToken
-            });
-        }
-
-        private async Task<PlayFabLoginResult?> LoginPlayFabAsync(
-            string userId,
-            string titleId,
-            string secretKey,
-            CancellationToken ct)
-        {
+            // Bước C: Đăng nhập ServerCustomId sang PlayFab và lưu lại PlayFabId nếu chưa có
             try
             {
                 var client = _httpClientFactory.CreateClient("PlayFab");
@@ -246,29 +196,38 @@ namespace GameBackend.Controllers
                 playFabHttpRequest.Headers.Add("X-SecretKey", secretKey);
                 playFabHttpRequest.Content = JsonContent.Create(new
                 {
-                    ServerCustomId = $"Player_{userId}",
+                    ServerCustomId = $"Player_{user.Id}",
                     CreateAccount = true
                 });
 
-                using var response = await client.SendAsync(playFabHttpRequest, ct);
+                using var response = await client.SendAsync(playFabHttpRequest, HttpContext.RequestAborted);
+
                 if (!response.IsSuccessStatusCode)
                 {
-                    var error = await response.Content.ReadAsStringAsync(ct);
+                    var error = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted);
                     _logger.LogWarning("PlayFab LoginWithServerCustomId thất bại ({StatusCode}) cho User {UserId}: {Error}",
-                        (int)response.StatusCode, userId, error);
-                    return null;
+                        (int)response.StatusCode, user.Id, error);
+                    return StatusCode(StatusCodes.Status502BadGateway,
+                        new { message = "Không thể kết nối dịch vụ PlayFab." });
                 }
 
-                await using var stream = await response.Content.ReadAsStreamAsync(ct);
-                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+                await using var stream = await response.Content.ReadAsStreamAsync(HttpContext.RequestAborted);
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: HttpContext.RequestAborted);
+
                 if (!doc.RootElement.TryGetProperty("data", out var data))
                 {
-                    _logger.LogWarning("Phản hồi PlayFab thiếu trường 'data' cho User {UserId}", userId);
-                    return null;
+                    _logger.LogWarning("Phản hồi PlayFab thiếu trường 'data' cho User {UserId}", user.Id);
+                    return StatusCode(StatusCodes.Status502BadGateway,
+                        new { message = "Phản hồi từ dịch vụ PlayFab không hợp lệ." });
                 }
 
                 var playFabId = data.TryGetProperty("PlayFabId", out var pfId) ? pfId.GetString() : null;
-                var sessionTicket = data.TryGetProperty("SessionTicket", out var ticket) ? ticket.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(playFabId) && user.PlayFabId != playFabId)
+                {
+                    user.PlayFabId = playFabId;
+                    await _context.SaveChangesAsync(HttpContext.RequestAborted);
+                }
+
                 string? entityToken = null;
                 if (data.TryGetProperty("EntityToken", out var entityTokenObj) &&
                     entityTokenObj.TryGetProperty("EntityToken", out var entityTokenProp))
@@ -276,16 +235,26 @@ namespace GameBackend.Controllers
                     entityToken = entityTokenProp.GetString();
                 }
 
-                return new PlayFabLoginResult(playFabId, sessionTicket, entityToken);
+                return Ok(new
+                {
+                    token = jwtToken,
+                    userId = user.Id,
+                    username = user.Username,
+                    nakamaUserId = user.NakamaUserId?.ToString() ?? nakamaSession?.NakamaUserId,
+                    nakamaToken = nakamaSession?.Token,
+                    nakamaRefreshToken = nakamaSession?.RefreshToken,
+                    playFabId = user.PlayFabId ?? playFabId,
+                    sessionTicket = data.TryGetProperty("SessionTicket", out var ticket) ? ticket.GetString() : null,
+                    entityToken
+                });
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
             {
-                _logger.LogWarning(ex, "PlayFab tạm thời không phản hồi khi đăng nhập User {UserId} (graceful degradation).", userId);
-                return null;
+                _logger.LogError(ex, "Lỗi giao tiếp PlayFab khi đăng nhập User {UserId}", user.Id);
+                return StatusCode(StatusCodes.Status502BadGateway,
+                    new { message = "Dịch vụ PlayFab tạm thời không phản hồi, vui lòng thử lại sau." });
             }
         }
-
-        private sealed record PlayFabLoginResult(string? PlayFabId, string? SessionTicket, string? EntityToken);
 
         // ==================== 3. API ĐỔI MẬT KHẨU (YÊU CẦU JWT) ====================
         [Authorize]
@@ -306,10 +275,8 @@ namespace GameBackend.Controllers
             if (!BCrypt.Net.BCrypt.Verify(request.OldPassword, user.PasswordHash))
                 return BadRequest(new { message = "Mật khẩu hiện tại không chính xác!" });
 
-            // Cập nhật hash mật khẩu mới, xóa Refresh Token và tăng TokenVersion để thu hồi toàn bộ phiên cũ
+            // Cập nhật hash mật khẩu mới và tăng TokenVersion để đồng bộ sang Nakama
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
-            user.RefreshTokenHash = null;
-            user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
 
@@ -318,7 +285,6 @@ namespace GameBackend.Controllers
                 user.NakamaUserId?.ToString(),
                 user.IsActive,
                 user.TokenVersion,
-                revokeSessions: true,
                 HttpContext.RequestAborted);
 
             return Ok(new { message = "Đổi mật khẩu thành công!" });
@@ -338,10 +304,10 @@ namespace GameBackend.Controllers
             var now = DateTime.UtcNow;
             var lifetime = GetResetTokenLifetime();
 
-            // Dọn token cũ trong memory nếu đã quá hạn (tránh SaveChanges dư thừa trước khi ghi token mới)
+            // Dọn token cũ nếu đã quá hạn
             if (!string.IsNullOrEmpty(user.ResetToken) && IsResetTokenExpired(user, now))
             {
-                await ClearResetTokenAsync(user, saveChanges: false);
+                await ClearResetTokenAsync(user);
             }
 
             // Chặn gửi trùng trong khoảng thời gian cooldown 60s khi token vẫn còn hiệu lực
@@ -358,7 +324,6 @@ namespace GameBackend.Controllers
 
             user.ResetToken = newToken;
             user.ResetTokenExpiry = expiresAt;
-            user.ResetTokenFailedAttempts = 0;
             await _context.SaveChangesAsync();
 
             if (HasValidEmailConfig())
@@ -417,30 +382,12 @@ namespace GameBackend.Controllers
                 return BadRequest(new { message = "Mã xác nhận đã hết hạn! Vui lòng yêu cầu gửi lại mã mới." });
             }
 
-            var expectedBytes = Encoding.UTF8.GetBytes(user.ResetToken.Trim());
-            var providedBytes = Encoding.UTF8.GetBytes(normalizedToken);
-            var isMatch = expectedBytes.Length == providedBytes.Length &&
-                          CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
-
-            if (!isMatch)
-            {
-                user.ResetTokenFailedAttempts += 1;
-                if (user.ResetTokenFailedAttempts >= 5)
-                {
-                    await ClearResetTokenAsync(user, saveChanges: true);
-                    return BadRequest(new { message = "Bạn đã nhập sai mã quá 5 lần. Vui lòng yêu cầu gửi lại mã mới." });
-                }
-
-                await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            if (!string.Equals(user.ResetToken.Trim(), normalizedToken, StringComparison.Ordinal))
                 return BadRequest(new { message = "Mã xác nhận không chính xác!" });
-            }
 
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
             user.ResetToken = null;
             user.ResetTokenExpiry = null;
-            user.ResetTokenFailedAttempts = 0;
-            user.RefreshTokenHash = null;
-            user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
 
@@ -449,173 +396,21 @@ namespace GameBackend.Controllers
                 user.NakamaUserId?.ToString(),
                 user.IsActive,
                 user.TokenVersion,
-                revokeSessions: true,
                 HttpContext.RequestAborted);
 
             return Ok(new { message = "Đổi mật khẩu thành công!" });
         }
 
-        // ==================== 6. API REFRESH TOKEN, LOGOUT & PROFILE (/me) ====================
-        [HttpPost("refresh")]
-        public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequest request)
-        {
-            var incomingHash = HashRefreshToken(request.RefreshToken.Trim());
-            var now = DateTime.UtcNow;
-
-            var user = await _context.Users.FirstOrDefaultAsync(
-                u => u.RefreshTokenHash == incomingHash,
-                HttpContext.RequestAborted);
-
-            if (user == null ||
-                !user.IsActive ||
-                !user.RefreshTokenExpiresAt.HasValue ||
-                user.RefreshTokenExpiresAt.Value <= now)
-            {
-                return Unauthorized(new { message = "Refresh token không hợp lệ hoặc đã hết hạn." });
-            }
-
-            // Xoay vòng Refresh Token (token cũ bị vô hiệu hóa ngay sau khi dùng)
-            var newRefreshToken = IssueRefreshToken(user);
-            user.LastLoginIp = GetClientIpAddress();
-            user.LastLoginAt = now;
-            await _context.SaveChangesAsync(HttpContext.RequestAborted);
-
-            var newJwt = GenerateJwtToken(user);
-            return Ok(new
-            {
-                token = newJwt,
-                refreshToken = newRefreshToken,
-                userId = user.Id,
-                username = user.Username
-            });
-        }
-
-        [Authorize]
-        [HttpPost("logout")]
-        public async Task<IActionResult> Logout()
-        {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrWhiteSpace(userId))
-                return Unauthorized(new { message = "Token không hợp lệ!" });
-
-            var user = await _context.Users.FindAsync(new object[] { userId }, HttpContext.RequestAborted);
-            if (user == null)
-                return NotFound(new { message = "Tài khoản không tồn tại!" });
-
-            // Thu hồi cả Refresh Token lẫn mọi Access Token đang lưu hành bằng cách tăng TokenVersion
-            user.RefreshTokenHash = null;
-            user.RefreshTokenExpiresAt = null;
-            user.TokenVersion += 1;
-            await _context.SaveChangesAsync(HttpContext.RequestAborted);
-
-            await _nakamaService.SyncAccountStatusAsync(
-                user.Id,
-                user.NakamaUserId?.ToString(),
-                user.IsActive,
-                user.TokenVersion,
-                revokeSessions: true,
-                HttpContext.RequestAborted);
-
-            return Ok(new { message = "Đăng xuất thành công!" });
-        }
-
-        [Authorize]
-        [HttpGet("me")]
-        public async Task<IActionResult> GetProfile()
-        {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrWhiteSpace(userId))
-                return Unauthorized(new { message = "Token không hợp lệ!" });
-
-            var user = await _context.Users
-                .AsNoTracking()
-                .Where(u => u.Id == userId)
-                .Select(u => new
-                {
-                    userId = u.Id,
-                    u.Username,
-                    u.Email,
-                    nakamaUserId = u.NakamaUserId != null ? u.NakamaUserId.ToString() : null,
-                    u.PlayFabId,
-                    u.IsActive,
-                    u.TokenVersion,
-                    u.LastLoginIp,
-                    u.LastLoginAt
-                })
-                .FirstOrDefaultAsync(HttpContext.RequestAborted);
-
-            if (user == null)
-                return NotFound(new { message = "Tài khoản không tồn tại!" });
-
-            return Ok(user);
-        }
-
-        // ==================== HÀM PHỤ TRỢ: LẤY IP CLIENT, REFRESH TOKEN, SINH ID, JWT & EMAIL ====================
-        private string GetClientIpAddress()
-        {
-            if (Request.Headers.TryGetValue("CF-Connecting-IP", out var cfIp))
-            {
-                var rawCf = cfIp.ToString().Trim();
-                if (!string.IsNullOrWhiteSpace(rawCf) && System.Net.IPAddress.TryParse(rawCf, out var parsedCf))
-                {
-                    if (parsedCf.IsIPv4MappedToIPv6)
-                        parsedCf = parsedCf.MapToIPv4();
-                    var cfStr = parsedCf.ToString();
-                    return cfStr.Length > 45 ? cfStr[..45] : cfStr;
-                }
-            }
-
-            if (Request.Headers.TryGetValue("X-Forwarded-For", out var xff))
-            {
-                var first = xff.ToString()
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(first) && System.Net.IPAddress.TryParse(first, out var parsedXff))
-                {
-                    if (parsedXff.IsIPv4MappedToIPv6)
-                        parsedXff = parsedXff.MapToIPv4();
-                    var xffStr = parsedXff.ToString();
-                    return xffStr.Length > 45 ? xffStr[..45] : xffStr;
-                }
-            }
-
-            var remoteIp = HttpContext.Connection.RemoteIpAddress;
-            if (remoteIp == null)
-                return "unknown";
-
-            if (remoteIp.IsIPv4MappedToIPv6)
-                remoteIp = remoteIp.MapToIPv4();
-
-            var ip = remoteIp.ToString();
-            return ip.Length > 45 ? ip[..45] : ip;
-        }
-
-        private string IssueRefreshToken(User user)
-        {
-            var rawToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-            user.RefreshTokenHash = HashRefreshToken(rawToken);
-            user.RefreshTokenExpiresAt = DateTime.UtcNow.AddDays(14);
-            return rawToken;
-        }
-
-        private static string HashRefreshToken(string rawToken)
-        {
-            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(rawToken));
-            return Convert.ToHexString(bytes);
-        }
-
+        // ==================== HÀM PHỤ TRỢ: SINH ID 6 CHỮ SỐ, TẠO JWT & GỬI EMAIL ====================
         private async Task<string> GenerateUniqueSixDigitIdAsync()
         {
-            const int maxAttempts = 50;
-            for (var i = 0; i < maxAttempts; i++)
+            while (true)
             {
                 var candidate = RandomNumberGenerator.GetInt32(100_000, 1_000_000).ToString("D6");
                 var exists = await _context.Users.AnyAsync(u => u.Id == candidate);
                 if (!exists)
                     return candidate;
             }
-
-            throw new InvalidOperationException("Không thể sinh UserId 6 chữ số duy nhất sau 50 lần thử.");
         }
 
         private string GenerateJwtToken(User user)
@@ -713,10 +508,5 @@ namespace GameBackend.Controllers
         [Required][EmailAddress][MaxLength(256)] public string Email { get; set; } = string.Empty;
         [Required][MaxLength(32)] public string Token { get; set; } = string.Empty;
         [Required][MinLength(6)][MaxLength(72)] public string NewPassword { get; set; } = string.Empty;
-    }
-
-    public class RefreshTokenRequest
-    {
-        [Required][MaxLength(256)] public string RefreshToken { get; set; } = string.Empty;
     }
 }

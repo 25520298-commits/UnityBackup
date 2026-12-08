@@ -38,13 +38,6 @@ namespace GameBackend.Migrations.App
                         .HasColumnType("boolean")
                         .HasDefaultValue(true);
 
-                    b.Property<DateTime?>("LastLoginAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("LastLoginIp")
-                        .HasMaxLength(45)
-                        .HasColumnType("character varying(45)");
-
                     b.Property<Guid?>("NakamaUserId")
                         .HasColumnType("uuid");
 
@@ -71,10 +64,6 @@ namespace GameBackend.Migrations.App
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("ResetTokenExpiresAt");
 
-                    b.Property<int>("ResetTokenFailedAttempts")
-                        .HasColumnType("integer")
-                        .HasDefaultValue(0);
-
                     b.Property<int>("TokenVersion")
                         .HasColumnType("integer")
                         .HasDefaultValue(1);
@@ -88,13 +77,6 @@ namespace GameBackend.Migrations.App
 
                     b.HasIndex("Email")
                         .IsUnique();
-
-                    b.HasIndex("NakamaUserId")
-                        .IsUnique()
-                        .HasFilter("\"NakamaUserId\" IS NOT NULL");
-
-                    b.HasIndex("RefreshTokenHash")
-                        .HasFilter("\"RefreshTokenHash\" IS NOT NULL");
 
                     b.HasIndex("Username")
                         .IsUnique();

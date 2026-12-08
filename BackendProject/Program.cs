@@ -1,5 +1,4 @@
 using System.Net;
-using System.Security.Claims;
 using System.Text;
 using System.Threading.RateLimiting;
 using GameBackend;
@@ -61,52 +60,23 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromMinutes(1)
         };
-
-        // Kiểm tra TokenVersion & IsActive để thu hồi ngay JWT cũ khi user đổi mật khẩu hoặc bị khóa tài khoản
-        options.Events = new JwtBearerEvents
-        {
-            OnTokenValidated = async context =>
-            {
-                var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-                var tokenVerStr = context.Principal?.FindFirstValue("token_version");
-
-                if (string.IsNullOrWhiteSpace(userId) || !int.TryParse(tokenVerStr, out var tokenVer))
-                {
-                    context.Fail("Token thiếu thông tin định danh hoặc token_version.");
-                    return;
-                }
-
-                var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
-                var userState = await db.Users
-                    .AsNoTracking()
-                    .Where(u => u.Id == userId)
-                    .Select(u => new { u.IsActive, u.TokenVersion })
-                    .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
-
-                if (userState == null || !userState.IsActive || userState.TokenVersion != tokenVer)
-                {
-                    context.Fail("Phiên đăng nhập đã bị thu hồi hoặc tài khoản đã bị vô hiệu hóa.");
-                }
-            }
-        };
     });
 
 builder.Services.AddAuthorization();
 
 // 3. Cấu hình CORS cho Swagger UI và Unity WebGL/Client gọi API ổn định
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
-var hasCorsOrigins = allowedOrigins is { Length: > 0 };
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("GameClientCors", policy =>
     {
-        if (hasCorsOrigins)
+        if (allowedOrigins is { Length: > 0 })
         {
-            policy.WithOrigins(allowedOrigins!)
+            policy.WithOrigins(allowedOrigins)
                   .AllowAnyHeader()
                   .AllowAnyMethod();
         }
-        else if (builder.Environment.IsDevelopment())
+        else
         {
             policy.AllowAnyOrigin()
                   .AllowAnyHeader()
@@ -148,30 +118,24 @@ builder.Services.AddHttpClient(NakamaService.HttpClientName, (sp, client) =>
 
 builder.Services.AddScoped<INakamaService, NakamaService>();
 builder.Services.AddScoped<GameHubService>();
-builder.Services.AddHostedService<PendingMatchRetryService>();
 builder.Services.AddHttpClient("PlayFab", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(5);
+    client.Timeout = TimeSpan.FromSeconds(10);
 });
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
-builder.Services.AddHealthChecks()
-    .AddCheck<PostgresHealthCheck>("postgresql");
+builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
-// Cảnh báo sớm khi thiếu cấu hình đồng bộ Nakama hoặc CORS ở Production
+// Cảnh báo sớm khi thiếu cấu hình đồng bộ Nakama để tránh lỗi ngầm khi vận hành
 var nakamaOpts = app.Services.GetRequiredService<IOptions<NakamaOptions>>().Value;
 var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
 if (string.IsNullOrWhiteSpace(nakamaOpts.InternalSyncKey) || string.IsNullOrWhiteSpace(nakamaOpts.HttpKey))
 {
     startupLogger.LogWarning("Nakama:InternalSyncKey hoặc Nakama:HttpKey đang trống; các endpoint/RPC đồng bộ nội bộ sẽ bị từ chối.");
-}
-if (!app.Environment.IsDevelopment() && !hasCorsOrigins)
-{
-    startupLogger.LogWarning("Cors:AllowedOrigins đang trống trong môi trường {Environment}; CORS cross-origin bị khóa mặc định.", app.Environment.EnvironmentName);
 }
 
 // 6. Chỉ tin cậy Nginx Reverse Proxy trên loopback để lấy IP thật mà không bị giả mạo X-Forwarded-For
