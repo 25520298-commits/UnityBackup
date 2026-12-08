@@ -16,10 +16,7 @@ public interface INakamaService
         string? nakamaUserId,
         bool isActive,
         int tokenVersion,
-        bool revokeSessions = false,
         CancellationToken ct = default);
-
-    Task<bool> TriggerPendingMatchRetryAsync(CancellationToken ct = default);
 
     Task<string?> CallRpcAsync(string rpcId, object payload, CancellationToken ct = default);
 }

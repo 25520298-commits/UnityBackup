@@ -45,8 +45,7 @@ namespace GameBackend.Migrations.Game
 
                     b.HasKey("ChannelId");
 
-                    b.HasIndex("ChannelType", "ReferenceId")
-                        .IsUnique();
+                    b.HasIndex("ChannelType", "ReferenceId");
 
                     b.ToTable("ChatChannels");
                 });
@@ -107,10 +106,6 @@ namespace GameBackend.Migrations.Game
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<string>("IdempotencyKey")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
                     b.Property<string>("MapName")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -139,10 +134,6 @@ namespace GameBackend.Migrations.Game
                     b.HasIndex("ExternalMatchId")
                         .IsUnique()
                         .HasFilter("\"ExternalMatchId\" IS NOT NULL");
-
-                    b.HasIndex("IdempotencyKey")
-                        .IsUnique()
-                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
 
                     b.HasIndex("Status", "StartedAt");
 
@@ -272,10 +263,6 @@ namespace GameBackend.Migrations.Game
                         .HasDefaultValueSql("NOW()");
 
                     b.HasKey("SeasonId");
-
-                    b.HasIndex("IsActive")
-                        .IsUnique()
-                        .HasFilter("\"IsActive\" = true");
 
                     b.ToTable("Seasons");
                 });
