@@ -426,15 +426,75 @@ local function sanitize_game_mode(raw)
     return ALLOWED_MODES[raw] or "deathmatch"
 end
 
+local PVP_MAP_POOL = { "Map1", "Map_DesertArena" }
+local _random_seeded = false
+
+local function pick_random_pvp_map()
+    if not _random_seeded then
+        math.randomseed(os.time())
+        math.random()
+        _random_seeded = true
+    end
+    return PVP_MAP_POOL[math.random(1, #PVP_MAP_POOL)]
+end
+
+local function extract_map_from_label(lbl, fallback_map)
+    if type(lbl) == "string" and lbl ~= "" then
+        local ok, decoded = pcall(nk.json_decode, lbl)
+        if ok and type(decoded) == "table" and type(decoded.map) == "string" and decoded.map ~= "" then
+            return decoded.map
+        end
+    end
+    return fallback_map
+end
+
 local function sanitize_map_name(raw)
     if type(raw) ~= "string" or raw == "" then
-        return "Map1"
+        return "Random"
+    end
+    local lower = string.lower(raw)
+    if lower == "random" or lower == "any" then
+        return "Random"
     end
     local clean = string.match(raw, "^([%w_%-]+)$")
     if clean == nil or #clean > 32 then
-        return "Map1"
+        return "Random"
     end
     return clean
+end
+
+local MATCH_RPC_COOLDOWN_SEC = 3
+local MAX_CONCURRENT_MATCHES = 30
+local RATE_LIMIT_COLLECTION = "rate_limit"
+
+local function enforce_match_rpc_rate_limit(user_id)
+    local now = os.time()
+    local ok_read, records = pcall(nk.storage_read, {
+        {
+            collection = RATE_LIMIT_COLLECTION,
+            key = "find_match",
+            user_id = user_id
+        }
+    })
+    if ok_read and type(records) == "table" and #records > 0 and type(records[1].value) == "table" then
+        local last_ts = tonumber(records[1].value.lastRequestUnix) or 0
+        local elapsed = now - last_ts
+        if elapsed < MATCH_RPC_COOLDOWN_SEC then
+            local wait_sec = MATCH_RPC_COOLDOWN_SEC - elapsed
+            error(string.format("Rate limited: vui lòng đợi %ds trước khi tìm trận lại", wait_sec))
+        end
+    end
+
+    pcall(nk.storage_write, {
+        {
+            collection = RATE_LIMIT_COLLECTION,
+            key = "find_match",
+            user_id = user_id,
+            value = { lastRequestUnix = now },
+            permission_read = 0,
+            permission_write = 0
+        }
+    })
 end
 
 local function rpc_find_or_create_fps_match(context, payload)
@@ -442,52 +502,85 @@ local function rpc_find_or_create_fps_match(context, payload)
         error("Unauthorized: missing user_id")
     end
 
+    enforce_match_rpc_rate_limit(context.user_id)
+
     local data = decode_payload(payload)
     local game_mode = sanitize_game_mode(data.mode or data.gameMode)
-    local map_name = sanitize_map_name(data.mapName)
+    local requested_map = sanitize_map_name(data.mapName)
+    local wants_random = (requested_map == "Random")
     local max_players = tonumber(data.maxPlayers) or 16
     if max_players < 2 then max_players = 2 end
     if max_players > 16 then max_players = 16 end
 
-    local default_min = (game_mode == "TDM") and 2 or 1
+    local default_min = 2
     local min_players = tonumber(data.minPlayers) or default_min
     if min_players < 1 then min_players = 1 end
     if min_players > max_players then min_players = max_players end
 
-    local query = string.format("+label.open:T +label.mode:%s", game_mode)
-    local matches = nk.match_list(10, true, nil, 0, max_players - 1, query)
-    if type(matches) == "table" and #matches > 0 then
-        -- Ưu tiên phòng trùng đúng mapName nếu có
-        for _, m in ipairs(matches) do
-            if type(m.label) == "string" and string.find(m.label, string.format('"map":"%s"', map_name), 1, true) ~= nil then
+    if min_players >= 2 then
+        local query = string.format("+label.open:T +label.mode:%s", game_mode)
+        local matches = nk.match_list(10, true, nil, 1, max_players - 1, query)
+        if type(matches) == "table" and #matches > 0 then
+            -- Không ghép chung vào phòng Solo Test (minPlayers = 1); trả đúng map thực tế của phòng đang chờ
+            local fallback_match = nil
+            for _, m in ipairs(matches) do
+                local lbl = type(m.label) == "string" and m.label or ""
+                if string.find(lbl, '"minPlayers":1', 1, true) == nil then
+                    local actual_map = extract_map_from_label(lbl, "Map1")
+                    if wants_random or actual_map == requested_map then
+                        return nk.json_encode({
+                            matchId = m.match_id,
+                            mode = game_mode,
+                            gameMode = game_mode,
+                            mapName = actual_map,
+                            minPlayers = min_players,
+                            maxPlayers = max_players
+                        })
+                    end
+                    if fallback_match == nil then
+                        fallback_match = { match = m, map = actual_map }
+                    end
+                end
+            end
+
+            if fallback_match ~= nil then
                 return nk.json_encode({
-                    matchId = m.match_id,
+                    matchId = fallback_match.match.match_id,
                     mode = game_mode,
                     gameMode = game_mode,
-                    mapName = map_name
+                    mapName = fallback_match.map,
+                    minPlayers = min_players,
+                    maxPlayers = max_players
                 })
             end
         end
-        return nk.json_encode({
-            matchId = matches[1].match_id,
-            mode = game_mode,
-            gameMode = game_mode,
-            mapName = map_name
-        })
     end
+
+    -- Giới hạn tổng số phòng đang hoạt động để bảo vệ CPU/RAM server
+    local active_matches = nk.match_list(MAX_CONCURRENT_MATCHES, true, nil, 0, 16, nil)
+    if type(active_matches) == "table" and #active_matches >= MAX_CONCURRENT_MATCHES then
+        error("Server đang đạt giới hạn phòng đấu đồng thời, vui lòng thử lại sau ít giây")
+    end
+
+    local chosen_map = wants_random and pick_random_pvp_map() or requested_map
 
     local new_match_id = nk.match_create("fps_match", {
         mode = game_mode,
         gameMode = game_mode,
-        mapName = map_name,
+        mapName = chosen_map,
         maxPlayers = max_players,
         minPlayers = min_players
     })
+    nk.logger_info(string.format("Created fps_match %s -> mode=%s, map=%s, minPlayers=%d",
+        tostring(new_match_id), game_mode, chosen_map, min_players))
+
     return nk.json_encode({
         matchId = new_match_id,
         mode = game_mode,
         gameMode = game_mode,
-        mapName = map_name
+        mapName = chosen_map,
+        minPlayers = min_players,
+        maxPlayers = max_players
     })
 end
 

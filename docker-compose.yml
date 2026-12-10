@@ -50,6 +50,8 @@ services:
         --name fps-nakama-1
         --database.address "postgres:${POSTGRES_PASSWORD:?Must be set in .env}@postgres:5432/nakama"
         --runtime.path /nakama/data/modules
+        --runtime.env "GAME_BACKEND_URL=${GAME_BACKEND_URL:-http://host.docker.internal:5259}"
+        --runtime.env "INTERNAL_SYNC_KEY=${INTERNAL_SYNC_KEY:?Must be set in .env}"
         --socket.server_key "${NAKAMA_SOCKET_SERVER_KEY:?Must be set in .env}"
         --runtime.http_key "${NAKAMA_RUNTIME_HTTP_KEY:?Must be set in .env}"
         --session.encryption_key "${NAKAMA_SESSION_ENCRYPTION_KEY:?Must be set in .env}"

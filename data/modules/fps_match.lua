@@ -1,7 +1,7 @@
 local nk = require("nakama")
 
 -- ============================================================================
--- OpCode Contract (Thống nhất 1..6 với Unity NakamaManager & NakamaMatchSync)
+-- OpCode Contract (Thống nhất 1..8 với Unity NakamaManager & NakamaMatchSync)
 -- ============================================================================
 local OP_MOVE         = 1
 local OP_SHOOT        = 2
@@ -10,6 +10,10 @@ local OP_RESPAWN      = 4
 local OP_ENDED        = 5
 local OP_STATE_SYNC   = 6
 local OP_PLAYER_READY = 7
+local OP_CHAT         = 8
+
+local CHAT_COOLDOWN_TICKS = 16  -- ~0.8s ở 20 TPS để chống spam chat
+local CHAT_MAX_LENGTH     = 160
 
 -- ============================================================================
 -- Match Phases & Constants
@@ -36,15 +40,16 @@ local SYSTEM_USER_ID    = "00000000-0000-0000-0000-000000000000"
 local OUTBOX_COLLECTION = "failed_match_sync"
 
 -- Giới hạn chống gian lận di chuyển
-local MAP_MIN_X, MAP_MAX_X = -80, 80
-local MAP_MIN_Y, MAP_MAX_Y = -5, 30
-local MAP_MIN_Z, MAP_MAX_Z = -80, 80
-local MAX_MOVE_SPEED = 14.0        -- m/s (runSpeed = 10 + buffer)
-local TELEPORT_TOLERANCE = 3.5     -- dung sai cho jitter mạng mỗi gói
+local MAP_MIN_X, MAP_MAX_X = -120, 120
+local MAP_MIN_Y, MAP_MAX_Y = -10, 60
+local MAP_MIN_Z, MAP_MAX_Z = -120, 120
+local MAX_MOVE_SPEED = 48.0        -- m/s (runSpeed = 40 với nhân vật 5x + buffer)
+local TELEPORT_TOLERANCE = 8.0     -- dung sai cho jitter mạng mỗi gói
 
 -- Bảng vũ khí chuẩn phía Server (không tin sát thương client gửi lên)
 local WEAPONS = {
     rifle   = { baseDamage = 25, headshotMultiplier = 2.0, minIntervalTicks = 2, maxRange = 120 },
+    smg     = { baseDamage = 18, headshotMultiplier = 1.8, minIntervalTicks = 1, maxRange = 75  },
     pistol  = { baseDamage = 20, headshotMultiplier = 2.0, minIntervalTicks = 3, maxRange = 80  },
     sniper  = { baseDamage = 70, headshotMultiplier = 1.5, minIntervalTicks = 15, maxRange = 250 },
     shotgun = { baseDamage = 45, headshotMultiplier = 1.5, minIntervalTicks = 10, maxRange = 35  }
@@ -53,6 +58,30 @@ local WEAPONS = {
 -- Điểm Spawn an toàn theo từng Map & Team
 local MAP_SPAWN_POINTS = {
     Map1 = {
+        Solo = {
+            { x = -18, y = 1, z = -18, ry = 45  },
+            { x =  18, y = 1, z = -18, ry = 315 },
+            { x =  18, y = 1, z =  18, ry = 225 },
+            { x = -18, y = 1, z =  18, ry = 135 },
+            { x =   0, y = 1, z = -24, ry = 0   },
+            { x =  24, y = 1, z =   0, ry = 270 },
+            { x =   0, y = 1, z =  24, ry = 180 },
+            { x = -24, y = 1, z =   0, ry = 90  }
+        },
+        Red = {
+            { x = -22, y = 1, z = -12, ry = 90 },
+            { x = -22, y = 1, z =   0, ry = 90 },
+            { x = -22, y = 1, z =  12, ry = 90 },
+            { x = -16, y = 1, z =  -6, ry = 90 }
+        },
+        Blue = {
+            { x =  22, y = 1, z = -12, ry = 270 },
+            { x =  22, y = 1, z =   0, ry = 270 },
+            { x =  22, y = 1, z =  12, ry = 270 },
+            { x =  16, y = 1, z =   6, ry = 270 }
+        }
+    },
+    Map_DesertArena = {
         Solo = {
             { x = -18, y = 1, z = -18, ry = 45  },
             { x =  18, y = 1, z = -18, ry = 315 },
@@ -162,10 +191,11 @@ local function pick_safe_spawn(state, team, exclude_uid)
     local map_spawns = MAP_SPAWN_POINTS[state.map_name] or MAP_SPAWN_POINTS.Map1
     local candidates = map_spawns[team] or map_spawns.Solo
 
+    local best_idx = 1
     local best_pt = candidates[1]
     local best_min_dist = -1
 
-    for _, pt in ipairs(candidates) do
+    for i, pt in ipairs(candidates) do
         local min_enemy_dist = 999999
         for uid, pl in pairs(state.players) do
             if uid ~= exclude_uid and state.presences[uid] ~= nil and pl.hp > 0 then
@@ -180,6 +210,7 @@ local function pick_safe_spawn(state, team, exclude_uid)
         if min_enemy_dist > best_min_dist then
             best_min_dist = min_enemy_dist
             best_pt = pt
+            best_idx = i
         end
     end
 
@@ -189,7 +220,8 @@ local function pick_safe_spawn(state, team, exclude_uid)
         z = best_pt.z,
         qx = 0, qy = 0, qz = 0, qw = 1,
         vx = 0, vy = 0, vz = 0,
-        ry = best_pt.ry or 0
+        ry = best_pt.ry or 0,
+        spawnIndex = best_idx - 1
     }
 end
 
@@ -210,6 +242,7 @@ local function build_match_label(state)
         map = state.map_name,
         phase = state.phase,
         players = online_count,
+        minPlayers = state.min_players,
         maxPlayers = state.max_players
     })
 end
@@ -243,6 +276,8 @@ local function broadcast_match_state(dispatcher, state, targets)
         phase = state.phase,
         gameMode = state.game_mode,
         mapName = state.map_name,
+        minPlayers = state.min_players,
+        maxPlayers = state.max_players,
         ticksRemaining = state.ticks_remaining,
         countdownTicks = state.countdown_ticks,
         teamScores = state.team_scores,
@@ -452,7 +487,7 @@ function M.match_init(context, params)
     local game_mode = (type(raw_mode) == "string" and raw_mode ~= "") and raw_mode or "deathmatch"
     local map_name = (type(p.mapName) == "string" and p.mapName ~= "") and p.mapName or "Map1"
     local max_players = clamp(tonumber(p.maxPlayers) or MAX_PLAYERS, 2, MAX_PLAYERS)
-    local min_players = clamp(tonumber(p.minPlayers) or 1, 1, max_players)
+    local min_players = clamp(tonumber(p.minPlayers) or 2, 1, max_players)
 
     local state = {
         phase = PHASE_WAITING,
@@ -519,6 +554,7 @@ function M.match_join(context, dispatcher, tick, state, presences)
                 last_move_tick = tick,
                 last_shoot_tick = -100,
                 last_damage_tick = -100,
+                last_chat_tick = -100,
                 pos = spawn_pos
             }
         else
@@ -572,6 +608,17 @@ function M.match_leave(context, dispatcher, tick, state, presences)
     return state
 end
 
+local function decode_match_json(raw_data)
+    if type(raw_data) ~= "string" or raw_data == "" then
+        return false, nil
+    end
+    local ok, decoded = pcall(nk.json_decode, raw_data)
+    if not ok or type(decoded) ~= "table" then
+        return false, nil
+    end
+    return true, decoded
+end
+
 function M.match_loop(context, dispatcher, tick, state, messages)
     local online_count = count_table_keys(state.presences)
 
@@ -616,6 +663,9 @@ function M.match_loop(context, dispatcher, tick, state, messages)
             end
             broadcast_match_state(dispatcher, state, nil)
             update_label(dispatcher, state)
+        elseif state.countdown_ticks % TICK_RATE == 0 then
+            -- Phát nhịp đếm ngược mỗi giây để client vừa load vào Map1 đồng bộ chuẩn
+            broadcast_match_state(dispatcher, state, nil)
         end
     end
 
@@ -635,11 +685,13 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                         p.last_move_tick = tick
                         dispatcher.broadcast_message(OP_RESPAWN, nk.json_encode({
                             userId = uid,
+                            team = p.team,
                             hp = p.hp,
                             x = p.pos.x,
                             y = p.pos.y,
                             z = p.pos.z,
-                            ry = p.pos.ry
+                            ry = p.pos.ry,
+                            spawnIndex = p.pos.spawnIndex or 0
                         }))
                     end
                 end
@@ -675,8 +727,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
 
             elseif msg.op_code == OP_MOVE then
                 if sender_player.hp > 0 then
-                    local raw_str = nk.binary_to_string(msg.data)
-                    local ok, pos = pcall(nk.json_decode, raw_str)
+                    local ok, pos = decode_match_json(msg.data)
                     if ok and type(pos) == "table"
                         and is_finite_number(pos.x) and is_finite_number(pos.y) and is_finite_number(pos.z) then
 
@@ -700,9 +751,9 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                 qy = is_finite_number(pos.qy) and pos.qy or 0,
                                 qz = is_finite_number(pos.qz) and pos.qz or 0,
                                 qw = is_finite_number(pos.qw) and pos.qw or 1,
-                                vx = is_finite_number(pos.vx) and clamp(pos.vx, -20, 20) or 0,
-                                vy = is_finite_number(pos.vy) and clamp(pos.vy, -20, 20) or 0,
-                                vz = is_finite_number(pos.vz) and clamp(pos.vz, -20, 20) or 0,
+                                vx = is_finite_number(pos.vx) and clamp(pos.vx, -60, 60) or 0,
+                                vy = is_finite_number(pos.vy) and clamp(pos.vy, -60, 60) or 0,
+                                vz = is_finite_number(pos.vz) and clamp(pos.vz, -60, 60) or 0,
                                 ry = is_finite_number(pos.ry) and pos.ry or 0,
                                 t = is_finite_number(pos.t) and pos.t or 0
                             }
@@ -721,8 +772,8 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                 end
 
             elseif msg.op_code == OP_SHOOT and state.phase == PHASE_IN_PROGRESS then
-                if sender_player.hp > 0 and (tick - sender_player.last_shoot_tick) >= 2 then
-                    local ok, shot = pcall(nk.json_decode, nk.binary_to_string(msg.data))
+                if sender_player.hp > 0 and (tick - sender_player.last_shoot_tick) >= 1 then
+                    local ok, shot = decode_match_json(msg.data)
                     if ok and type(shot) == "table" then
                         sender_player.last_shoot_tick = tick
                         local weapon_id = (type(shot.weaponId) == "string" and WEAPONS[shot.weaponId] ~= nil)
@@ -748,7 +799,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                 end
 
             elseif msg.op_code == OP_DAMAGE and state.phase == PHASE_IN_PROGRESS then
-                local ok, dmg_data = pcall(nk.json_decode, nk.binary_to_string(msg.data))
+                local ok, dmg_data = decode_match_json(msg.data)
                 if ok and type(dmg_data) == "table" then
                     local target_id = dmg_data.targetId or dmg_data.targetUserId
                     local target = (type(target_id) == "string" and target_id ~= sender_id)
@@ -828,6 +879,28 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                 transition_to_ended(context, dispatcher, state)
                                 return state
                             end
+                        end
+                    end
+                end
+
+            elseif msg.op_code == OP_CHAT then
+                if (tick - (sender_player.last_chat_tick or -100)) >= CHAT_COOLDOWN_TICKS then
+                    local ok, chat_data = decode_match_json(msg.data)
+                    if ok and type(chat_data) == "table" and type(chat_data.text) == "string" then
+                        local clean = string.gsub(chat_data.text, "[\r\n]+", " ")
+                        clean = string.match(clean, "^%s*(.-)%s*$") or ""
+                        if clean ~= "" then
+                            if #clean > CHAT_MAX_LENGTH then
+                                clean = string.sub(clean, 1, CHAT_MAX_LENGTH)
+                            end
+                            sender_player.last_chat_tick = tick
+                            dispatcher.broadcast_message(OP_CHAT, nk.json_encode({
+                                userId = sender_id,
+                                username = sender_player.username or sender_id,
+                                team = sender_player.team or "Solo",
+                                text = clean,
+                                sentAtUnix = os.time()
+                            }))
                         end
                     end
                 end
