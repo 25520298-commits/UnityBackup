@@ -19,7 +19,16 @@ public class GetHit : MonoBehaviour
     [Tooltip("Bật trên Map1 PvP: bỏ sát thương local & coroutine respawn 2s, chờ OP_DAMAGE và OP_RESPAWN 3s từ Nakama Server.")]
     public bool serverControlledHealth = false;
 
+    [Header("Tactical Armor (+50 AP, -35% Damage)")]
+    public const int MaxArmorValue = 50;
+    public const float ArmorDamageReduction = 0.35f;
+
     public bool IsDead => isDead;
+    public int CurrentArmor { get; private set; }
+    public int MaxArmor => MaxArmorValue;
+
+    public event System.Action<int, int> OnArmorChanged;
+    public event System.Action OnArmorBroken;
 
     private bool isInvincible = false;
     private bool isDead = false;
@@ -52,7 +61,10 @@ public class GetHit : MonoBehaviour
         if (healthBar == null)
             Debug.LogError("GetHit: HealthBar chưa được gán!", this);
         else if (playerController != null)
+        {
             healthBar.SetMaxHealth(playerController.maxHealth);
+            healthBar.SetArmor(CurrentArmor, MaxArmorValue);
+        }
     }
 
     private void EnsureInitialized()
@@ -113,13 +125,52 @@ public class GetHit : MonoBehaviour
         TakeHit(damage, transform.position + Vector3.up, -transform.forward);
     }
 
+    public void SetArmor(int armor, bool notifyBroken = false)
+    {
+        EnsureInitialized();
+        int prev = CurrentArmor;
+        CurrentArmor = Mathf.Clamp(armor, 0, MaxArmorValue);
+
+        if (healthBar != null)
+            healthBar.SetArmor(CurrentArmor, MaxArmorValue);
+
+        TacticalArmorVisual armorVis = TacticalArmorVisual.EnsureAttached(transform);
+        bool didBreak = prev > 0 && CurrentArmor == 0 && notifyBroken;
+        if (armorVis != null)
+        {
+            armorVis.SetArmorState(CurrentArmor, MaxArmorValue, playBreakVfx: didBreak);
+            if (!didBreak && CurrentArmor < prev && CurrentArmor > 0)
+                armorVis.PlayArmorHitFlash();
+        }
+
+        OnArmorChanged?.Invoke(CurrentArmor, MaxArmorValue);
+
+        if (didBreak)
+        {
+            if (healthBar != null)
+                healthBar.TriggerArmorBrokenBanner();
+            GameAudioManager.EnsureInstance().PlayArmorBreak();
+            OnArmorBroken?.Invoke();
+        }
+    }
+
     public void TakeHit(float damage, Vector3 hitPoint, Vector3 hitDirection)
     {
         EnsureInitialized();
         if (serverControlledHealth || isDead) return;
 
+        float hpDamage = damage;
+        if (CurrentArmor > 0 && damage > 0f)
+        {
+            int desiredAbsorb = Mathf.Max(1, Mathf.CeilToInt(damage * ArmorDamageReduction));
+            int absorbed = Mathf.Min(CurrentArmor, desiredAbsorb);
+            int nextArmor = CurrentArmor - absorbed;
+            hpDamage = Mathf.Max(1f, damage - absorbed);
+            SetArmor(nextArmor, notifyBroken: nextArmor == 0);
+        }
+
         if (healthBar != null)
-            healthBar.TakeDamage(damage);
+            healthBar.TakeDamage(hpDamage);
 
         if (visualController != null)
             visualController.PlayHitReaction(hitPoint, hitDirection, false);
@@ -131,11 +182,21 @@ public class GetHit : MonoBehaviour
     }
 
     /// <summary>
-    /// Nhận cập nhật máu & trạng thái tử vong trực tiếp từ Nakama Server (OP_DAMAGE / OP_STATE_SYNC).
+    /// Nhận cập nhật máu, giáp & trạng thái tử vong trực tiếp từ Nakama Server (OP_DAMAGE / OP_STATE_SYNC).
     /// </summary>
-    public void ApplyServerHealthUpdate(int newHp, bool killed, Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot = false)
+    public void ApplyServerHealthUpdate(
+        int newHp,
+        bool killed,
+        Vector3 hitPoint,
+        Vector3 hitDirection,
+        bool isHeadshot = false,
+        int newArmor = -1,
+        bool armorBroken = false)
     {
         EnsureInitialized();
+        if (newArmor >= 0)
+            SetArmor(newArmor, notifyBroken: armorBroken);
+
         if (healthBar != null)
             healthBar.SetHealth(newHp);
 
@@ -154,9 +215,15 @@ public class GetHit : MonoBehaviour
     }
 
     /// <summary>
-    /// Nhận lệnh hồi sinh từ Nakama Server (OP_RESPAWN sau 3s).
+    /// Nhận lệnh spawn / sang round mới từ Nakama Server.
+    /// spawnFeetPos là tọa độ MẶT CHÂN trên sàn — tự cộng PivotToFeetOffset để nhân vật đứng khít trên mặt đất.
     /// </summary>
-    public void ApplyServerRespawn(Vector3 spawnPos, Quaternion spawnRot, int hp = 100)
+    public void ApplyServerRespawn(Vector3 spawnFeetPos, Quaternion spawnRot, int hp = 100)
+    {
+        ApplyServerRespawn(spawnFeetPos, spawnRot, hp, CurrentArmor);
+    }
+
+    public void ApplyServerRespawn(Vector3 spawnFeetPos, Quaternion spawnRot, int hp, int armor)
     {
         EnsureInitialized();
         StopAllCoroutines();
@@ -164,9 +231,11 @@ public class GetHit : MonoBehaviour
         if (healthBar != null)
             healthBar.SetMaxHealth(maxHp);
 
+        Vector3 rootTargetPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(spawnFeetPos, transform);
         float targetHp = hp > 0 ? hp : maxHp;
-        RestoreAliveState(spawnPos, spawnRot, targetHp);
-        Debug.Log($"<color=green>[Player] Hồi sinh theo lệnh Server tại {spawnPos} (HP={targetHp})!</color>");
+        SetArmor(armor, notifyBroken: false);
+        RestoreAliveState(rootTargetPos, spawnRot, targetHp);
+        Debug.Log($"<color=green>[Player] Spawn/Hồi sinh Server feet={spawnFeetPos} -> root={rootTargetPos} (HP={targetHp}, AP={CurrentArmor})!</color>");
     }
 
     private IEnumerator Invincible()
@@ -207,6 +276,13 @@ public class GetHit : MonoBehaviour
         isDead = true;
         GameAudioManager.EnsureInstance().PlayDeathAt(transform.position, true);
         Debug.Log("<color=red>[Player] Đã chết! Đang chờ hồi sinh...</color>");
+
+        if (BuyMenuController.IsBuyMenuOpen)
+        {
+            var buyMenu = FindFirstObjectByType<BuyMenuController>();
+            if (buyMenu != null)
+                buyMenu.CloseBuyMenu();
+        }
 
         if (playerController != null)
         {
@@ -286,6 +362,7 @@ public class GetHit : MonoBehaviour
             rb.linearVelocity = Vector3.zero;
             rb.angularVelocity = Vector3.zero;
         }
+        Physics.SyncTransforms();
 
         if (healthBar != null)
             healthBar.SetHealth(targetHp);
@@ -320,6 +397,10 @@ public class GetHit : MonoBehaviour
                 }
             }
         }
+
+        var inv = GetComponent<WeaponInventory>();
+        if (inv != null && !inv.enabled)
+            inv.enabled = true;
 
         if (playerController != null)
             playerController.enabled = true;

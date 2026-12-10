@@ -67,6 +67,7 @@ public class MatchHUDController : MonoBehaviour
 
     private bool _isSubscribed;
     private float _vignetteTimer;
+    private float _armorBrokenBannerTimer;
     private Sprite _runtimeVignetteSprite;
     private GameManager _gameManager;
 
@@ -115,6 +116,8 @@ public class MatchHUDController : MonoBehaviour
             ResolveBridge();
 
         UpdateDamageVignette();
+        if (_armorBrokenBannerTimer > 0f)
+            _armorBrokenBannerTimer = Mathf.Max(0f, _armorBrokenBannerTimer - Time.unscaledDeltaTime);
         RefreshTopMatchBar();
         RefreshKillFeed();
         RefreshCenterBanner();
@@ -159,6 +162,7 @@ public class MatchHUDController : MonoBehaviour
         bridge.OnMatchEndedUpdated += HandleMatchEndedUpdated;
         bridge.OnKillFeedChanged += RefreshKillFeed;
         bridge.OnStateUpdated += RefreshAllHUD;
+        bridge.OnArmorBrokenLocal += HandleArmorBrokenLocal;
         _isSubscribed = true;
     }
 
@@ -174,6 +178,7 @@ public class MatchHUDController : MonoBehaviour
         bridge.OnMatchEndedUpdated -= HandleMatchEndedUpdated;
         bridge.OnKillFeedChanged -= RefreshKillFeed;
         bridge.OnStateUpdated -= RefreshAllHUD;
+        bridge.OnArmorBrokenLocal -= HandleArmorBrokenLocal;
         _isSubscribed = false;
     }
 
@@ -202,6 +207,12 @@ public class MatchHUDController : MonoBehaviour
     private void HandleMatchEndedUpdated()
     {
         RefreshAllHUD();
+    }
+
+    private void HandleArmorBrokenLocal()
+    {
+        _armorBrokenBannerTimer = 1.65f;
+        RefreshCenterBanner();
     }
 
     private void RefreshAllHUD()
@@ -255,10 +266,19 @@ public class MatchHUDController : MonoBehaviour
         string phase = bridge.CurrentPhase ?? string.Empty;
         if (matchPillText != null)
         {
-            if (string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
+            int curRound = Mathf.Max(1, bridge.CurrentRound);
+            int ft = Mathf.Max(1, bridge.RoundsToWin);
+
+            if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
             {
                 int cdSec = Mathf.Max(1, Mathf.CeilToInt(bridge.CountdownSeconds));
-                matchPillText.text = $"STARTING IN {cdSec}...";
+                matchPillText.text = $"ROUND {curRound} (FT{ft}) • BUY PHASE 00:{cdSec:00}";
+            }
+            else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
+            {
+                int reSec = Mathf.Max(1, Mathf.CeilToInt(bridge.RoundEndSeconds));
+                matchPillText.text = $"ROUND {curRound} ENDED • NEXT IN {reSec}s";
             }
             else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
             {
@@ -270,9 +290,9 @@ public class MatchHUDController : MonoBehaviour
                 int mm = secLeft / 60;
                 int ss = secLeft % 60;
                 string phaseDisplay = string.Equals(phase, "InProgress", StringComparison.OrdinalIgnoreCase)
-                    ? "IN PROGRESS"
+                    ? "LIVE"
                     : phase.ToUpperInvariant();
-                matchPillText.text = $"{bridge.MapName.ToUpperInvariant()} • {mm:00}:{ss:00} • {phaseDisplay}";
+                matchPillText.text = $"R{curRound} (FT{ft}) • {mm:00}:{ss:00} • {phaseDisplay}";
             }
         }
 
@@ -338,10 +358,22 @@ public class MatchHUDController : MonoBehaviour
         }
 
         string phase = bridge.CurrentPhase ?? string.Empty;
-        if (string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
         {
             int sec = Mathf.Max(1, Mathf.CeilToInt(bridge.CountdownSeconds));
-            centerBannerText.text = $"MATCH STARTING IN {sec}... (WEAPONS LOCKED)";
+            string buyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
+            centerBannerText.text = $"ROUND {Mathf.Max(1, bridge.CurrentRound)} • BUY PHASE ({sec}s) • [{buyKey}] SHOP";
+            if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+        }
+        else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
+        {
+            string winNm = string.IsNullOrWhiteSpace(bridge.LastRoundWinnerName) ? "DRAW" : bridge.LastRoundWinnerName.ToUpperInvariant();
+            string reason = string.IsNullOrWhiteSpace(bridge.LocalLastRewardReason) ? bridge.LastRoundReason : bridge.LocalLastRewardReason;
+            int reward = bridge.LocalLastRoundReward;
+            centerBannerText.text = reward > 0
+                ? $"ROUND {Mathf.Max(1, bridge.CurrentRound)} WINNER: {winNm}  •  +${reward:N0} ({reason})"
+                : $"ROUND {Mathf.Max(1, bridge.CurrentRound)} WINNER: {winNm}";
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
@@ -351,9 +383,12 @@ public class MatchHUDController : MonoBehaviour
         }
         else if (bridge.IsLocalPlayerDead)
         {
-            float raw = bridge.RespawnCountdownSeconds > 0f ? bridge.RespawnCountdownSeconds : 3f;
-            int sec = Mathf.Clamp(Mathf.CeilToInt(raw), 1, 3);
-            centerBannerText.text = $"ELIMINATED — RESPAWNING IN {sec}...";
+            centerBannerText.text = "ELIMINATED — WAITING FOR NEXT ROUND...";
+            if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+        }
+        else if (_armorBrokenBannerTimer > 0f)
+        {
+            centerBannerText.text = "ARMOR BROKEN! (0/50 AP)";
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else
@@ -370,8 +405,9 @@ public class MatchHUDController : MonoBehaviour
         bool matchEnded = bridge.MatchEnded;
         bool tabHeld = !matchEnded &&
                        !InMatchChatController.IsChatOpen &&
+                       !KeyBindManager.IsListeningForKey &&
                        (_gameManager == null || !_gameManager.IsGameplayPaused) &&
-                       Input.GetKey(KeyCode.Tab);
+                       KeyBindManager.GetKey(GameAction.Scoreboard);
 
         bool shouldShow = matchEnded || tabHeld;
         if (scoreboardPanel.activeSelf != shouldShow)
@@ -388,9 +424,17 @@ public class MatchHUDController : MonoBehaviour
             if (matchEnded)
             {
                 string winnerName = bridge.GetDisplayUsername(bridge.WinnerUserId, null);
-                scoreboardSubtitleText.text = string.IsNullOrEmpty(bridge.WinnerUserId)
-                    ? $"{bridge.GameMode.ToUpperInvariant()} • {bridge.MapName.ToUpperInvariant()}"
-                    : $"WINNER: {winnerName.ToUpperInvariant()}";
+                bool forfeitWin = string.Equals(bridge.EndReason, "OpponentLeft", StringComparison.OrdinalIgnoreCase);
+                if (string.IsNullOrEmpty(bridge.WinnerUserId))
+                {
+                    scoreboardSubtitleText.text = $"{bridge.GameMode.ToUpperInvariant()} • {bridge.MapName.ToUpperInvariant()}";
+                }
+                else
+                {
+                    scoreboardSubtitleText.text = forfeitWin
+                        ? $"WINNER: {winnerName.ToUpperInvariant()} • OPPONENT LEFT (FORFEIT)"
+                        : $"WINNER: {winnerName.ToUpperInvariant()}";
+                }
             }
             else
             {
@@ -453,7 +497,10 @@ public class MatchHUDController : MonoBehaviour
                 ApplyRowStyling(slot, i, isLocal);
 
                 if (slot.nameText != null)
-                    slot.nameText.text = bridge.GetDisplayUsername(r.nakamaUserId, r.username);
+                {
+                    string baseNm = bridge.GetDisplayUsername(r.nakamaUserId, r.username);
+                    slot.nameText.text = r.roundWins > 0 ? $"[R:{r.roundWins}] {baseNm}" : baseNm;
+                }
                 if (slot.killsText != null) slot.killsText.text = r.kills.ToString();
                 if (slot.deathsText != null) slot.deathsText.text = r.deaths.ToString();
                 if (slot.assistsText != null) slot.assistsText.text = r.assists.ToString();
@@ -503,7 +550,10 @@ public class MatchHUDController : MonoBehaviour
             ApplyRowStyling(slot, i, isLocal);
 
             if (slot.nameText != null)
-                slot.nameText.text = bridge.GetDisplayUsername(p.userId, p.username);
+            {
+                string baseNm = bridge.GetDisplayUsername(p.userId, p.username);
+                slot.nameText.text = $"[R:{p.roundWins}] {baseNm}  (${p.money:N0})";
+            }
             if (slot.killsText != null) slot.killsText.text = p.kills.ToString();
             if (slot.deathsText != null) slot.deathsText.text = p.deaths.ToString();
             if (slot.assistsText != null) slot.assistsText.text = p.assists.ToString();

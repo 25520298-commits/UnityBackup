@@ -38,16 +38,33 @@ namespace GameClient.Networking
         private EndedScoreRowDto[] _finalScoreboard;
         private MmrResultDto[] _finalMmrResults;
         private string _winnerUserId = string.Empty;
+        private string _endReason = string.Empty;
         private string _currentPhase = "Connecting";
         private string _previousPhase = string.Empty;
         private string _statusMessage = "Đang kết nối tới máy chủ trận đấu...";
         private int _minPlayers = 2;
         private int _maxPlayers = 16;
+        private int _currentRound = 1;
+        private int _roundsToWin = 5;
         private int _ticksRemaining;
         private int _countdownTicks;
         private float _remainingSeconds;
         private float _countdownSeconds;
+        private float _roundEndSeconds;
         private float _localRespawnRemaining;
+        private bool _buyWindowOpen = true;
+        private string _lastRoundWinnerName = string.Empty;
+        private string _lastRoundReason = string.Empty;
+        private int _localMoney = 1000;
+        private int _localArmor = 0;
+        private int _localMaxArmor = 50;
+        private int _localRoundWins = 0;
+        private int _localWinStreak = 0;
+        private int _localLossStreak = 0;
+        private int _localLastRoundReward = 0;
+        private string _localLastRewardReason = string.Empty;
+        private string _localEquippedWeapon = "fn_five_seven";
+        private string[] _localOwnedWeapons = new[] { "fn_five_seven" };
         private bool _hasReceivedStateSync;
         private bool _hasInitialSpawnApplied;
         private bool _matchEnded;
@@ -61,18 +78,37 @@ namespace GameClient.Networking
         public event Action OnMatchEndedUpdated;
         public event Action OnKillFeedChanged;
         public event Action OnStateUpdated;
+        public event Action OnEconomyUpdated;
+        public event Action OnArmorBrokenLocal;
 
         public string CurrentPhase => _currentPhase;
         public string StatusMessage => _statusMessage;
         public float RemainingSeconds => _remainingSeconds;
         public float CountdownSeconds => _countdownSeconds;
+        public float RoundEndSeconds => _roundEndSeconds;
         public string GameMode => gameMode;
         public string MapName => mapName;
         public int MinPlayers => _minPlayers;
         public int MaxPlayers => _maxPlayers;
+        public int CurrentRound => _currentRound;
+        public int RoundsToWin => _roundsToWin;
+        public bool IsBuyWindowOpen => !_matchEnded && _buyWindowOpen;
+        public string LastRoundWinnerName => _lastRoundWinnerName;
+        public string LastRoundReason => _lastRoundReason;
+        public int LocalMoney => _localMoney;
+        public int LocalArmor => _localArmor;
+        public int LocalMaxArmor => _localMaxArmor;
+        public int LocalRoundWins => _localRoundWins;
+        public int LocalWinStreak => _localWinStreak;
+        public int LocalLossStreak => _localLossStreak;
+        public int LocalLastRoundReward => _localLastRoundReward;
+        public string LocalLastRewardReason => _localLastRewardReason;
+        public string LocalEquippedWeaponId => _localEquippedWeapon;
+        public string[] LocalOwnedWeapons => _localOwnedWeapons;
         public bool MatchEnded => _matchEnded;
         public bool MmrSynced => _mmrSynced;
         public string WinnerUserId => _winnerUserId;
+        public string EndReason => _endReason;
         public string LocalUserId => matchSync != null ? matchSync.LocalUserId : string.Empty;
         public bool IsLocalPlayerDead => localPlayerGetHit != null && localPlayerGetHit.IsDead;
         public float RespawnCountdownSeconds => _localRespawnRemaining;
@@ -151,10 +187,14 @@ namespace GameClient.Networking
                     _remainingSeconds = Mathf.Max(0f, _remainingSeconds - Time.deltaTime);
                     _ticksRemaining = Mathf.CeilToInt(_remainingSeconds * 20f);
                 }
-                else if (_currentPhase == "Countdown" && _countdownSeconds > 0f)
+                else if ((_currentPhase == "Countdown" || _currentPhase == "BuyPhase") && _countdownSeconds > 0f)
                 {
                     _countdownSeconds = Mathf.Max(0f, _countdownSeconds - Time.deltaTime);
                     _countdownTicks = Mathf.CeilToInt(_countdownSeconds * 20f);
+                }
+                else if (_currentPhase == "RoundEnd" && _roundEndSeconds > 0f)
+                {
+                    _roundEndSeconds = Mathf.Max(0f, _roundEndSeconds - Time.deltaTime);
                 }
 
                 if (_localRespawnRemaining > 0f)
@@ -238,6 +278,7 @@ namespace GameClient.Networking
             matchSync.OnRespawnReceived += HandleRespawnReceived;
             matchSync.OnShootReceived += HandleShootReceived;
             matchSync.OnMatchEndedRawReceived += HandleMatchEndedRaw;
+            matchSync.OnBuyResultReceived += HandleBuyResultReceived;
             _isSubscribed = true;
         }
 
@@ -264,6 +305,7 @@ namespace GameClient.Networking
             matchSync.OnRespawnReceived -= HandleRespawnReceived;
             matchSync.OnShootReceived -= HandleShootReceived;
             matchSync.OnMatchEndedRawReceived -= HandleMatchEndedRaw;
+            matchSync.OnBuyResultReceived -= HandleBuyResultReceived;
             _isSubscribed = false;
         }
 
@@ -455,19 +497,40 @@ namespace GameClient.Networking
 
             _hasReceivedStateSync = true;
             _previousPhase = _currentPhase;
+            int prevRound = _currentRound;
             _currentPhase = string.IsNullOrEmpty(sync.phase) ? _currentPhase : sync.phase;
             if (!string.IsNullOrEmpty(sync.mapName)) mapName = sync.mapName;
             if (sync.minPlayers > 0) _minPlayers = sync.minPlayers;
             if (sync.maxPlayers > 0) _maxPlayers = sync.maxPlayers;
+            if (sync.currentRound > 0) _currentRound = sync.currentRound;
+            if (sync.roundsToWin > 0) _roundsToWin = sync.roundsToWin;
+
             _ticksRemaining = sync.ticksRemaining;
-            _countdownTicks = sync.countdownTicks;
+            int rawBuyTicks = sync.buyTicks > 0 ? sync.buyTicks : sync.countdownTicks;
+            _countdownTicks = rawBuyTicks;
             _remainingSeconds = Mathf.Max(0f, sync.ticksRemaining / 20f);
-            _countdownSeconds = Mathf.Max(0f, sync.countdownTicks / 20f);
+            _countdownSeconds = Mathf.Max(0f, rawBuyTicks / 20f);
+            _roundEndSeconds = Mathf.Max(0f, sync.roundEndTicks / 20f);
+            _buyWindowOpen = sync.buyWindowOpen || string.Equals(_currentPhase, "BuyPhase", StringComparison.OrdinalIgnoreCase);
+            _lastRoundWinnerName = sync.lastRoundWinnerName ?? string.Empty;
+            _lastRoundReason = sync.lastRoundReason ?? string.Empty;
             _statusMessage = string.Empty;
+
+            bool transitionedToBuy =
+                string.Equals(_currentPhase, "BuyPhase", StringComparison.Ordinal) &&
+                (!string.Equals(_previousPhase, "BuyPhase", StringComparison.Ordinal) || _currentRound != prevRound);
 
             bool transitionedToInProgress =
                 string.Equals(_currentPhase, "InProgress", StringComparison.Ordinal) &&
-                string.Equals(_previousPhase, "Countdown", StringComparison.Ordinal);
+                (string.Equals(_previousPhase, "Countdown", StringComparison.Ordinal) ||
+                 string.Equals(_previousPhase, "BuyPhase", StringComparison.Ordinal));
+
+            if (transitionedToInProgress && BuyMenuController.IsBuyMenuOpen)
+            {
+                var buyMenu = FindFirstObjectByType<BuyMenuController>();
+                if (buyMenu != null)
+                    buyMenu.CloseBuyMenu();
+            }
 
             _scoreboardPlayers.Clear();
             if (sync.players != null)
@@ -489,7 +552,22 @@ namespace GameClient.Networking
 
                     if (isLocal)
                     {
-                        if ((!_hasInitialSpawnApplied || transitionedToInProgress) && p.pos != null && localPlayerGetHit != null && matchSync != null)
+                        _localMoney = Mathf.Max(0, p.money);
+                        _localArmor = Mathf.Max(0, p.armor);
+                        if (p.maxArmor > 0) _localMaxArmor = p.maxArmor;
+                        _localRoundWins = p.roundWins;
+                        _localWinStreak = p.winStreak;
+                        _localLossStreak = p.lossStreak;
+                        _localLastRoundReward = p.lastRoundReward;
+                        _localLastRewardReason = p.lastRewardReason ?? string.Empty;
+                        if (!string.IsNullOrEmpty(p.equippedWeapon))
+                            _localEquippedWeapon = p.equippedWeapon;
+                        if (p.ownedWeapons != null && p.ownedWeapons.Length > 0)
+                            _localOwnedWeapons = p.ownedWeapons;
+
+                        SyncLocalEconomyAndLoadout();
+
+                        if ((!_hasInitialSpawnApplied || transitionedToBuy) && p.pos != null && localPlayerGetHit != null && matchSync != null)
                         {
                             _hasInitialSpawnApplied = true;
                             matchSync.ResolveSpawnPose(
@@ -499,13 +577,14 @@ namespace GameClient.Networking
                                 Quaternion.Euler(0f, p.pos.ry, 0f),
                                 out Vector3 spawnPos,
                                 out Quaternion spawnRot);
-                            localPlayerGetHit.ApplyServerRespawn(spawnPos, spawnRot, p.hp > 0 ? p.hp : 100);
+                            localPlayerGetHit.ApplyServerRespawn(spawnPos, spawnRot, p.hp > 0 ? p.hp : 100, _localArmor);
                         }
                         else if (localPlayerGetHit != null)
                         {
+                            localPlayerGetHit.SetArmor(_localArmor, notifyBroken: false);
                             if (p.hp <= 0 && !localPlayerGetHit.IsDead)
                             {
-                                localPlayerGetHit.ApplyServerHealthUpdate(0, true, localPlayerGetHit.transform.position, -localPlayerGetHit.transform.forward, false);
+                                localPlayerGetHit.ApplyServerHealthUpdate(0, true, localPlayerGetHit.transform.position, -localPlayerGetHit.transform.forward, false, _localArmor, false);
                             }
                             else if (localPlayerGetHit.healthBar != null)
                             {
@@ -517,19 +596,54 @@ namespace GameClient.Networking
                     {
                         if (matchSync != null && matchSync.TryGetRemotePlayer(p.userId, out RemotePlayerIdentity remote))
                         {
-                            remote.SyncStateFromServer(p.hp, p.username, p.team);
+                            remote.SyncStateFromServer(p.hp, p.username, p.team, p.armor);
                         }
                     }
                 }
 
-                _scoreboardPlayers.Sort((a, b) =>
-                {
-                    int k = b.kills.CompareTo(a.kills);
-                    return k != 0 ? k : a.deaths.CompareTo(b.deaths);
-                });
+                SortScoreboardPlayers();
             }
 
             ApplyPhaseInputLock();
+            OnEconomyUpdated?.Invoke();
+            OnStateUpdated?.Invoke();
+        }
+
+        private void SyncLocalEconomyAndLoadout()
+        {
+            if (localPlayerGetHit != null)
+            {
+                var inv = localPlayerGetHit.GetComponent<WeaponInventory>();
+                if (inv != null)
+                    inv.SyncFromServer(_localMoney, _localArmor, _localEquippedWeapon, _localOwnedWeapons);
+
+                if (localPlayerGetHit.healthBar != null)
+                {
+                    localPlayerGetHit.healthBar.SetMoney(_localMoney);
+                    localPlayerGetHit.healthBar.SetArmor(_localArmor, _localMaxArmor);
+                }
+            }
+        }
+
+        public async Task RequestServerBuyAsync(string itemType, string itemId)
+        {
+            if (matchSync != null)
+                await matchSync.SendBuyRequestAsync(itemType, itemId);
+        }
+
+        private void HandleBuyResultReceived(NakamaMatchSync.BuyResponsePayload resp)
+        {
+            if (resp == null) return;
+
+            _localMoney = Mathf.Max(0, resp.money);
+            _localArmor = Mathf.Max(0, resp.armor);
+            if (!string.IsNullOrEmpty(resp.equippedWeapon))
+                _localEquippedWeapon = resp.equippedWeapon;
+            if (resp.ownedWeapons != null && resp.ownedWeapons.Length > 0)
+                _localOwnedWeapons = resp.ownedWeapons;
+
+            SyncLocalEconomyAndLoadout();
+            OnEconomyUpdated?.Invoke();
             OnStateUpdated?.Invoke();
         }
 
@@ -537,7 +651,11 @@ namespace GameClient.Networking
         {
             bool preMatchLocked = !_matchEnded &&
                 (string.Equals(_currentPhase, "Waiting", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(_currentPhase, "Countdown", StringComparison.OrdinalIgnoreCase));
+                 string.Equals(_currentPhase, "Countdown", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(_currentPhase, "BuyPhase", StringComparison.OrdinalIgnoreCase));
+
+            bool roundEndedLock = !_matchEnded &&
+                string.Equals(_currentPhase, "RoundEnd", StringComparison.OrdinalIgnoreCase);
 
             if (_matchEnded || preMatchLocked)
             {
@@ -561,18 +679,29 @@ namespace GameClient.Networking
                 return;
             }
 
-            bool isInProgress = string.Equals(_currentPhase, "InProgress", StringComparison.OrdinalIgnoreCase);
+            bool isInProgressOrRoundEnd =
+                string.Equals(_currentPhase, "InProgress", StringComparison.OrdinalIgnoreCase) || roundEndedLock;
             bool playerDead = localPlayerGetHit != null && localPlayerGetHit.IsDead;
 
-            if (isInProgress && !playerDead)
+            if (isInProgressOrRoundEnd && !playerDead)
             {
                 if (localPlayerController != null && !localPlayerController.enabled)
                     localPlayerController.enabled = true;
 
-                if (localPlayerShooting != null && !localPlayerShooting.enabled)
+                if (localPlayerShooting != null)
                 {
-                    localPlayerShooting.enabled = true;
-                    localPlayerShooting.canFire = true;
+                    if (!localPlayerShooting.enabled)
+                        localPlayerShooting.enabled = true;
+
+                    bool menuOrRoundLock = roundEndedLock || BuyMenuController.IsBuyMenuOpen;
+                    if (menuOrRoundLock)
+                    {
+                        localPlayerShooting.canFire = false;
+                    }
+                    else if (!localPlayerShooting.canFire && (localPlayerController == null || localPlayerController.enabled))
+                    {
+                        localPlayerShooting.canFire = true;
+                    }
                 }
             }
         }
@@ -594,7 +723,10 @@ namespace GameClient.Networking
             if (isLocalTarget)
             {
                 if (dmg.killed)
-                    _localRespawnRemaining = 3.0f;
+                    _localRespawnRemaining = 0f;
+
+                if (dmg.newArmor >= 0)
+                    _localArmor = dmg.newArmor;
 
                 if (localPlayerGetHit != null)
                 {
@@ -603,10 +735,16 @@ namespace GameClient.Networking
                     hitDir.y = 0f;
                     if (hitDir.sqrMagnitude < 0.001f) hitDir = -localPlayerGetHit.transform.forward;
 
-                    localPlayerGetHit.ApplyServerHealthUpdate(dmg.newHp, dmg.killed, targetPos, hitDir.normalized, dmg.isHeadshot);
+                    localPlayerGetHit.ApplyServerHealthUpdate(
+                        dmg.newHp, dmg.killed, targetPos, hitDir.normalized, dmg.isHeadshot,
+                        dmg.newArmor, dmg.armorBroken);
                 }
 
+                if (dmg.armorBroken)
+                    OnArmorBrokenLocal?.Invoke();
+
                 OnLocalPlayerDamaged?.Invoke(dmg.damage, dmg.newHp, dmg.killed);
+                OnEconomyUpdated?.Invoke();
                 OnStateUpdated?.Invoke();
             }
             else if (matchSync != null && matchSync.TryGetRemotePlayer(targetId, out RemotePlayerIdentity remote))
@@ -616,7 +754,16 @@ namespace GameClient.Networking
                 hitDir.y = 0f;
                 if (hitDir.sqrMagnitude < 0.001f) hitDir = -remote.transform.forward;
 
-                remote.ApplyServerDamage(dmg.newHp, dmg.killed, targetPos, hitDir.normalized, dmg.isHeadshot);
+                remote.ApplyServerDamage(dmg.newHp, dmg.killed, targetPos, hitDir.normalized, dmg.isHeadshot, dmg.newArmor);
+            }
+
+            if (!string.IsNullOrEmpty(localUid) &&
+                string.Equals(attackerId, localUid, StringComparison.Ordinal) &&
+                dmg.attackerMoney >= 0)
+            {
+                _localMoney = dmg.attackerMoney;
+                SyncLocalEconomyAndLoadout();
+                OnEconomyUpdated?.Invoke();
             }
 
             if (dmg.killed)
@@ -632,12 +779,70 @@ namespace GameClient.Networking
                     _hitmarkerGroup.transform.localScale = Vector3.one * 1.42f;
                 }
 
+                UpdateScoreboardOnKill(attackerId, targetId, dmg);
+
                 string killerName = ResolveUsername(attackerId, null);
                 string victimName = ResolveUsername(targetId, null);
                 string hsSuffix = dmg.isHeadshot ? " [HEADSHOT]" : string.Empty;
                 string weaponLabel = string.IsNullOrEmpty(dmg.weaponId) ? "gun" : dmg.weaponId.ToUpperInvariant();
                 AddKillFeedText($"{killerName} [{weaponLabel}]{hsSuffix} -> {victimName}");
+                OnStateUpdated?.Invoke();
             }
+        }
+
+        private void UpdateScoreboardOnKill(string attackerId, string targetId, NakamaMatchSync.DamagePayload dmg)
+        {
+            if (!string.IsNullOrEmpty(attackerId))
+            {
+                StatePlayerDto attackerRow = FindOrAddScoreboardRow(attackerId);
+                attackerRow.kills = Mathf.Max(attackerRow.kills + 1, dmg.attackerKills);
+                if (dmg.attackerAssists > attackerRow.assists)
+                    attackerRow.assists = dmg.attackerAssists;
+                int computed = attackerRow.kills * 100 + attackerRow.assists * 25;
+                attackerRow.score = Mathf.Max(computed, dmg.attackerScore);
+            }
+
+            if (!string.IsNullOrEmpty(targetId))
+            {
+                StatePlayerDto victimRow = FindOrAddScoreboardRow(targetId);
+                victimRow.deaths = Mathf.Max(victimRow.deaths + 1, dmg.targetDeaths);
+                victimRow.hp = 0;
+            }
+
+            SortScoreboardPlayers();
+        }
+
+        private StatePlayerDto FindOrAddScoreboardRow(string userId)
+        {
+            for (int i = 0; i < _scoreboardPlayers.Count; i++)
+            {
+                if (_scoreboardPlayers[i] != null &&
+                    string.Equals(_scoreboardPlayers[i].userId, userId, StringComparison.Ordinal))
+                    return _scoreboardPlayers[i];
+            }
+
+            var created = new StatePlayerDto
+            {
+                userId = userId,
+                username = ResolveUsername(userId, null),
+                isOnline = true
+            };
+            _scoreboardPlayers.Add(created);
+            return created;
+        }
+
+        private void SortScoreboardPlayers()
+        {
+            _scoreboardPlayers.Sort((a, b) =>
+            {
+                int r = b.roundWins.CompareTo(a.roundWins);
+                if (r != 0) return r;
+                int s = b.score.CompareTo(a.score);
+                if (s != 0) return s;
+                int k = b.kills.CompareTo(a.kills);
+                if (k != 0) return k;
+                return a.deaths.CompareTo(b.deaths);
+            });
         }
 
         private void HandleRespawnReceived(NakamaMatchSync.RespawnPayload respawn)
@@ -650,7 +855,12 @@ namespace GameClient.Networking
             if (string.Equals(respawn.userId, localUid, StringComparison.Ordinal))
             {
                 _localRespawnRemaining = 0f;
+                _localArmor = Mathf.Max(0, respawn.armor);
+                if (!string.IsNullOrEmpty(respawn.weaponId))
+                    _localEquippedWeapon = respawn.weaponId;
+                SyncLocalEconomyAndLoadout();
                 _statusMessage = string.Empty;
+                OnEconomyUpdated?.Invoke();
                 OnStateUpdated?.Invoke();
             }
         }
@@ -696,6 +906,7 @@ namespace GameClient.Networking
                 if (ended != null)
                 {
                     _winnerUserId = ended.winnerId ?? string.Empty;
+                    _endReason = ended.endReason ?? string.Empty;
                     _finalScoreboard = ended.scoreboard;
                     _mmrSynced = ended.mmrSynced;
                     _finalMmrResults = ended.mmrResults;
@@ -743,7 +954,7 @@ namespace GameClient.Networking
             b.isVisualOnly = true;
             b.ownerRoot = ownerRoot;
             b.damage = 0;
-            b.speed = 185f;
+            b.speed = 310f;
             b.lifetime = 2.0f;
             b.glowColor = new Color(1f, 0.55f, 0.2f, 1f);
         }
@@ -962,7 +1173,7 @@ namespace GameClient.Networking
             }
 
             // 4. Scoreboard (Tab) or Match Ended Panel
-            bool showScoreboard = _matchEnded || Input.GetKey(KeyCode.Tab);
+            bool showScoreboard = _matchEnded || (!KeyBindManager.IsListeningForKey && KeyBindManager.GetKey(GameAction.Scoreboard));
             if (!showScoreboard)
                 return;
 
@@ -1036,6 +1247,16 @@ namespace GameClient.Networking
             public string username;
             public string team;
             public int hp;
+            public int armor;
+            public int maxArmor = 50;
+            public int money;
+            public int roundWins;
+            public int winStreak;
+            public int lossStreak;
+            public int lastRoundReward;
+            public string lastRewardReason;
+            public string equippedWeapon;
+            public string[] ownedWeapons;
             public int kills;
             public int deaths;
             public int assists;
@@ -1053,8 +1274,16 @@ namespace GameClient.Networking
             public string mapName;
             public int minPlayers;
             public int maxPlayers;
+            public int currentRound;
+            public int roundsToWin;
             public int ticksRemaining;
             public int countdownTicks;
+            public int buyTicks;
+            public int roundEndTicks;
+            public bool buyWindowOpen;
+            public string lastRoundWinnerId;
+            public string lastRoundWinnerName;
+            public string lastRoundReason;
             public StatePlayerDto[] players;
         }
 
@@ -1064,6 +1293,7 @@ namespace GameClient.Networking
             public string nakamaUserId;
             public string username;
             public string team;
+            public int roundWins;
             public int kills;
             public int deaths;
             public int assists;
@@ -1101,6 +1331,7 @@ namespace GameClient.Networking
             public string gameMode;
             public string mapName;
             public string winnerId;
+            public string endReason;
             public EndedScoreRowDto[] scoreboard;
             public bool mmrSynced;
             public MmrResultDto[] mmrResults;

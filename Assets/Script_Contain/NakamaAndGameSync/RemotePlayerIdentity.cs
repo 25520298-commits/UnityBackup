@@ -15,6 +15,8 @@ public class RemotePlayerIdentity : MonoBehaviour
     [SerializeField] private string team = "Solo";
     [SerializeField] private int maxHp = 100;
     [SerializeField] private int currentHp = 100;
+    [SerializeField] private int maxArmor = 50;
+    [SerializeField] private int currentArmor = 0;
     [SerializeField] private bool isDead;
 
     [Header("Overhead HUD Settings")]
@@ -31,23 +33,62 @@ public class RemotePlayerIdentity : MonoBehaviour
     private Transform _hudRoot;
     private TextMeshProUGUI _nameText;
     private Image _hpFillImage;
+    private Image _armorFillImage;
+    private GameObject _armorBgObject;
     private GameObject _hudContainer;
+    private TacticalArmorVisual _armorVisual;
 
     public string UserId => userId;
     public string Username => username;
     public string Team => team;
     public int MaxHp => maxHp;
     public int CurrentHp => currentHp;
+    public int MaxArmor => maxArmor;
+    public int CurrentArmor => currentArmor;
     public bool IsDead => isDead;
 
     private void Awake()
     {
+        DisableStrayLocalComponents();
+        EnsureKinematicRigidbody();
         CacheReferences();
         if (createOverheadHud)
         {
             EnsureOverheadHud();
         }
         RefreshOverheadHud();
+    }
+
+    private void DisableStrayLocalComponents()
+    {
+        DisableAllOfType<Controller>();
+        DisableAllOfType<ThirdPersonAimZoom>();
+        DisableAllOfType<RunEffect>();
+        DisableAllOfType<Shooting>();
+        DisableAllOfType<WeaponInventory>();
+        DisableAllOfType<CameraSnapRotate>();
+    }
+
+    private void DisableAllOfType<T>() where T : MonoBehaviour
+    {
+        T[] comps = GetComponentsInChildren<T>(true);
+        for (int i = 0; i < comps.Length; i++)
+        {
+            if (comps[i] != null)
+                comps[i].enabled = false;
+        }
+    }
+
+    private void EnsureKinematicRigidbody()
+    {
+        Rigidbody rb = GetComponent<Rigidbody>();
+        if (rb == null)
+            rb = gameObject.AddComponent<Rigidbody>();
+
+        rb.isKinematic = true;
+        rb.useGravity = false;
+        rb.interpolation = RigidbodyInterpolation.None;
+        rb.constraints = RigidbodyConstraints.FreezeRotation;
     }
 
     private void LateUpdate()
@@ -82,6 +123,8 @@ public class RemotePlayerIdentity : MonoBehaviour
         team = string.IsNullOrWhiteSpace(targetTeam) ? "Solo" : targetTeam;
         maxHp = Mathf.Max(1, targetMaxHp);
         currentHp = maxHp;
+        maxArmor = 50;
+        currentArmor = 0;
         isDead = false;
 
         gameObject.name = $"RemotePlayer_{username}";
@@ -92,6 +135,9 @@ public class RemotePlayerIdentity : MonoBehaviour
         if (floatingWeapon != null)
             floatingWeapon.SetDeadState(false);
 
+        if (_armorVisual != null)
+            _armorVisual.SetArmorState(0, maxArmor, false);
+
         if (createOverheadHud)
             EnsureOverheadHud();
         RefreshOverheadHud();
@@ -100,11 +146,22 @@ public class RemotePlayerIdentity : MonoBehaviour
     /// <summary>
     /// Áp dụng kết quả sát thương chuẩn từ Server (OP_DAMAGE).
     /// </summary>
-    public void ApplyServerDamage(int newHp, bool killed, Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot)
+    public void ApplyServerDamage(int newHp, bool killed, Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot, int newArmor = -1)
     {
         CacheReferences();
 
+        int prevArmor = currentArmor;
         currentHp = Mathf.Clamp(newHp, 0, maxHp);
+        if (newArmor >= 0)
+            currentArmor = Mathf.Clamp(newArmor, 0, maxArmor);
+
+        if (_armorVisual != null && newArmor >= 0)
+        {
+            bool broke = prevArmor > 0 && currentArmor == 0;
+            _armorVisual.SetArmorState(currentArmor, maxArmor, playBreakVfx: broke);
+            if (!broke && currentArmor < prevArmor && currentArmor > 0)
+                _armorVisual.PlayArmorHitFlash();
+        }
 
         if (visualController != null && !isDead)
         {
@@ -124,12 +181,13 @@ public class RemotePlayerIdentity : MonoBehaviour
     /// <summary>
     /// Áp dụng hồi sinh từ Server (OP_RESPAWN).
     /// </summary>
-    public void ApplyServerRespawn(int hp, Vector3 spawnPosition, Quaternion spawnRotation)
+    public void ApplyServerRespawn(int hp, Vector3 spawnPosition, Quaternion spawnRotation, int armor = 0)
     {
         CacheReferences();
 
         isDead = false;
         currentHp = Mathf.Clamp(hp > 0 ? hp : maxHp, 1, maxHp);
+        currentArmor = Mathf.Clamp(armor, 0, maxArmor);
         transform.SetPositionAndRotation(spawnPosition, spawnRotation);
 
         SetHitboxesEnabled(true);
@@ -143,13 +201,16 @@ public class RemotePlayerIdentity : MonoBehaviour
             floatingWeapon.ResetRecoil();
         }
 
+        if (_armorVisual != null)
+            _armorVisual.SetArmorState(currentArmor, maxArmor, false);
+
         RefreshOverheadHud();
     }
 
     /// <summary>
     /// Đồng bộ trạng thái định kỳ từ OP_STATE_SYNC mà không kích hoạt lại animation chết nhiều lần.
     /// </summary>
-    public void SyncStateFromServer(int hp, string updatedUsername = null, string updatedTeam = null)
+    public void SyncStateFromServer(int hp, string updatedUsername = null, string updatedTeam = null, int armor = -1)
     {
         CacheReferences();
 
@@ -159,6 +220,10 @@ public class RemotePlayerIdentity : MonoBehaviour
             team = updatedTeam;
 
         currentHp = Mathf.Clamp(hp, 0, maxHp);
+        if (armor >= 0)
+            currentArmor = Mathf.Clamp(armor, 0, maxArmor);
+        if (_armorVisual != null)
+            _armorVisual.SetArmorState(isDead ? 0 : currentArmor, maxArmor, false);
         bool serverSaysDead = currentHp <= 0;
 
         if (serverSaysDead && !isDead)
@@ -222,6 +287,9 @@ public class RemotePlayerIdentity : MonoBehaviour
             if (floatingWeapon != null)
                 floatingWeapon.isPlayerWeapon = false;
         }
+
+        if (_armorVisual == null)
+            _armorVisual = TacticalArmorVisual.EnsureAttached(transform);
     }
 
     private void SetHitboxesEnabled(bool enabledState)
@@ -247,6 +315,14 @@ public class RemotePlayerIdentity : MonoBehaviour
             Transform fillTr = existing.Find("HpBg/HpFill");
             if (fillTr != null)
                 _hpFillImage = fillTr.GetComponent<Image>();
+            Transform armorBgTr = existing.Find("ArmorBg");
+            if (armorBgTr != null)
+            {
+                _armorBgObject = armorBgTr.gameObject;
+                Transform armorFillTr = armorBgTr.Find("ArmorFill");
+                if (armorFillTr != null)
+                    _armorFillImage = armorFillTr.GetComponent<Image>();
+            }
             return;
         }
 
@@ -260,7 +336,7 @@ public class RemotePlayerIdentity : MonoBehaviour
         canvas.sortingOrder = 10;
 
         var rect = canvasGo.GetComponent<RectTransform>();
-        rect.sizeDelta = new Vector2(220f, 56f);
+        rect.sizeDelta = new Vector2(220f, 64f);
 
         _hudRoot = canvasGo.transform;
         _hudContainer = canvasGo;
@@ -269,7 +345,7 @@ public class RemotePlayerIdentity : MonoBehaviour
         var nameGo = new GameObject("NameText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
         nameGo.transform.SetParent(rect, false);
         var nameRect = nameGo.GetComponent<RectTransform>();
-        nameRect.anchorMin = new Vector2(0f, 0.45f);
+        nameRect.anchorMin = new Vector2(0f, 0.50f);
         nameRect.anchorMax = new Vector2(1f, 1f);
         nameRect.offsetMin = Vector2.zero;
         nameRect.offsetMax = Vector2.zero;
@@ -282,12 +358,39 @@ public class RemotePlayerIdentity : MonoBehaviour
         _nameText.textWrappingMode = TextWrappingModes.NoWrap;
         _nameText.raycastTarget = false;
 
+        // Armor Bar Background (sits directly above HP Bar)
+        _armorBgObject = new GameObject("ArmorBg", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        _armorBgObject.transform.SetParent(rect, false);
+        var armorBgRect = _armorBgObject.GetComponent<RectTransform>();
+        armorBgRect.anchorMin = new Vector2(0.08f, 0.36f);
+        armorBgRect.anchorMax = new Vector2(0.92f, 0.49f);
+        armorBgRect.offsetMin = Vector2.zero;
+        armorBgRect.offsetMax = Vector2.zero;
+        var armorBgImg = _armorBgObject.GetComponent<Image>();
+        armorBgImg.color = new Color(0.08f, 0.08f, 0.12f, 0.85f);
+        armorBgImg.raycastTarget = false;
+
+        var armorFillGo = new GameObject("ArmorFill", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        armorFillGo.transform.SetParent(armorBgRect, false);
+        var armorFillRect = armorFillGo.GetComponent<RectTransform>();
+        armorFillRect.anchorMin = Vector2.zero;
+        armorFillRect.anchorMax = Vector2.one;
+        armorFillRect.offsetMin = new Vector2(1.5f, 1.5f);
+        armorFillRect.offsetMax = new Vector2(-1.5f, -1.5f);
+        _armorFillImage = armorFillGo.GetComponent<Image>();
+        _armorFillImage.color = new Color(0.220f, 0.741f, 0.973f, 1f);
+        _armorFillImage.type = Image.Type.Filled;
+        _armorFillImage.fillMethod = Image.FillMethod.Horizontal;
+        _armorFillImage.fillOrigin = (int)Image.OriginHorizontal.Left;
+        _armorFillImage.fillAmount = 0f;
+        _armorFillImage.raycastTarget = false;
+
         // HP Bar Background
         var bgGo = new GameObject("HpBg", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
         bgGo.transform.SetParent(rect, false);
         var bgRect = bgGo.GetComponent<RectTransform>();
-        bgRect.anchorMin = new Vector2(0.08f, 0.12f);
-        bgRect.anchorMax = new Vector2(0.92f, 0.38f);
+        bgRect.anchorMin = new Vector2(0.08f, 0.08f);
+        bgRect.anchorMax = new Vector2(0.92f, 0.33f);
         bgRect.offsetMin = Vector2.zero;
         bgRect.offsetMax = Vector2.zero;
         var bgImg = bgGo.GetComponent<Image>();
@@ -325,6 +428,15 @@ public class RemotePlayerIdentity : MonoBehaviour
                 _nameText.color = new Color(1f, 0.52f, 0.48f, 1f);
             else
                 _nameText.color = Color.white;
+        }
+
+        if (_armorBgObject != null)
+            _armorBgObject.SetActive(currentArmor > 0);
+
+        if (_armorFillImage != null)
+        {
+            float armorRatio = maxArmor > 0 ? Mathf.Clamp01((float)currentArmor / maxArmor) : 0f;
+            _armorFillImage.fillAmount = armorRatio;
         }
 
         if (_hpFillImage != null)

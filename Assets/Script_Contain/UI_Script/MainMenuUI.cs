@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
@@ -24,6 +25,9 @@ public class MainMenuUI : MonoBehaviour
 
     [Header("--- LEADERBOARD OVERLAY ---")]
     public LeaderboardPanelController leaderboardPanelController;
+
+    [Header("--- SETTINGS OVERLAY ---")]
+    public SettingsMenuController settingsMenuController;
 
     [Header("--- MATCHMAKING LIMITS ---")]
     [Tooltip("Giới hạn thời gian chờ ghép trận tối đa (giây) trước khi tự hủy để tránh treo phòng.")]
@@ -102,6 +106,9 @@ public class MainMenuUI : MonoBehaviour
 
         if (leaderboardPanelController != null)
             leaderboardPanelController.Close();
+
+        if (settingsMenuController != null)
+            settingsMenuController.ClosePanel();
     }
 
     void Update()
@@ -184,6 +191,20 @@ public class MainMenuUI : MonoBehaviour
             Debug.LogWarning("[MainMenuUI] leaderboardPanelController chưa được gán trong MainMenuUI.unity! Hãy chạy menu Tools/UI/Apply MainMenuUI Theme Only.");
     }
 
+    public void OnSettingsClicked()
+    {
+        if (_isMatchmaking || _isLoadingMatch || _isCancelling)
+            return;
+
+        if (settingsMenuController == null)
+            settingsMenuController = FindFirstObjectByType<SettingsMenuController>(FindObjectsInactive.Include);
+
+        if (settingsMenuController != null)
+            settingsMenuController.OpenPanel();
+        else
+            Debug.LogWarning("[MainMenuUI] settingsMenuController chưa được gán trong MainMenuUI.unity! Hãy chạy menu Tools/UI/Apply MainMenuUI Theme Only.");
+    }
+
     // ==================== MATCHMAKING OVERLAY LOGIC ====================
     public void OnCancelMatchmakingClicked()
     {
@@ -250,6 +271,8 @@ public class MainMenuUI : MonoBehaviour
         SetStatusText(_targetMinPlayers <= 1
             ? "Creating Solo Test match (Random Map)..."
             : "Searching for players (Random Map)...");
+
+        GameAudioManager.EnsureInstance().PlayMatchmakingStart();
 
         try
         {
@@ -336,6 +359,7 @@ public class MainMenuUI : MonoBehaviour
         _isMatchmaking = false;
         SetPopupButtonsInteractable(false);
         SetStatusText("Cancelling matchmaking...");
+        GameAudioManager.EnsureInstance().PlayMatchmakingCancel();
 
         try
         {
@@ -471,7 +495,9 @@ public class MainMenuUI : MonoBehaviour
 
         string resolvedMap = ResolvePlayableMapScene(sync.mapName);
 
-        if (string.Equals(sync.phase, "Countdown", StringComparison.OrdinalIgnoreCase) ||
+        if (string.Equals(sync.phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(sync.phase, "RoundEnd", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(sync.phase, "Countdown", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(sync.phase, "InProgress", StringComparison.OrdinalIgnoreCase))
         {
             _isLoadingMatch = true;
@@ -479,12 +505,19 @@ public class MainMenuUI : MonoBehaviour
             SetPopupButtonsInteractable(false);
             SetStatusText($"MATCH FOUND! Loading {FormatMapDisplayName(resolvedMap)}...");
             UnsubscribeNakamaEvents();
-            SceneManager.LoadScene(resolvedMap);
+            GameAudioManager.EnsureInstance().PlayMatchFound();
+            StartCoroutine(LoadMatchAfterSoundRoutine(resolvedMap));
         }
         else
         {
             SetStatusText($"Searching for players • {FormatMapDisplayName(resolvedMap)}");
         }
+    }
+
+    private IEnumerator LoadMatchAfterSoundRoutine(string sceneName)
+    {
+        yield return new WaitForSecondsRealtime(0.48f);
+        SceneManager.LoadScene(sceneName);
     }
 
     private static string ResolvePlayableMapScene(string serverMapName)
@@ -530,6 +563,7 @@ public class MainMenuUI : MonoBehaviour
             if (btn == cancelMatchmakingButton || btn == soloTestButton) continue;
             if (matchmakingPanel != null && btn.transform.IsChildOf(matchmakingPanel.transform)) continue;
             if (leaderboardPanelController != null && btn.transform.IsChildOf(leaderboardPanelController.transform)) continue;
+            if (settingsMenuController != null && btn.transform.IsChildOf(settingsMenuController.transform)) continue;
             _menuActionButtons.Add(btn);
         }
     }

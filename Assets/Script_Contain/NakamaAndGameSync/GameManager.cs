@@ -15,7 +15,7 @@ public class GameManager : MonoBehaviour
 
     // Biến này để Shooting kiểm tra xem Menu có đang mở không
     public bool isMenuOpen { get; private set; } = false;
-    public bool IsGameplayPaused => isMenuOpen || BuyMenuController.IsBuyMenuOpen || InMatchChatController.IsChatOpen;
+    public bool IsGameplayPaused => isMenuOpen || BuyMenuController.IsBuyMenuOpen || InMatchChatController.IsChatOpen || KeyBindManager.IsListeningForKey;
 
     private CanvasGroup trainingMenuCanvasGroup;
     private Unity.Cinemachine.CinemachineInputAxisController inputAxisController;
@@ -112,6 +112,7 @@ public class GameManager : MonoBehaviour
     {
         if (Input.GetKeyDown(KeyCode.Escape))
         {
+            if (KeyBindManager.IsListeningForKey || KeyBindManager.WasCancelledThisFrame) return;
             if (InMatchChatController.IsChatOpen || InMatchChatController.WasClosedThisFrame) return;
             if (BuyMenuController.IsBuyMenuOpen || BuyMenuController.WasClosedThisFrame) return;
 

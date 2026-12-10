@@ -3,44 +3,182 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Manages player's available weapons, buy/equip logic, economy ($), and
-/// Training Ground utilities (Refill Ammo / Full Heal / Reset Money).
+/// Manages player's available weapons, buy/equip logic, economy ($), tactical armor (+50 AP),
+/// and Training Ground / Round-Based PvP utilities.
 /// </summary>
 public class WeaponInventory : MonoBehaviour
 {
+    public const int ArmorPrice = 650;
+    public const int ArmorRepairPrice = 350;
+    public const int MaxArmor = 50;
+
     [Header("Catalog")]
     public List<WeaponData> availableWeapons = new List<WeaponData>();
     public WeaponData defaultWeapon;
 
     [Header("Economy")]
-    public int currentMoney = 16000;
+    public int currentMoney = 1000;
     public bool freeTrainingMode = true;
 
     public WeaponData CurrentWeapon { get; private set; }
     public WeaponData PreviousWeapon { get; private set; }
     public int CurrentMoney => currentMoney;
+    public int CurrentArmor => _getHit != null ? _getHit.CurrentArmor : 0;
 
     public event Action<WeaponData> OnWeaponEquipped;
     public event Action<int> OnMoneyChanged;
 
+    private readonly HashSet<string> _ownedWeaponIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
     private Shooting _shooting;
     private Controller _controller;
     private HealthBar _healthBar;
+    private GetHit _getHit;
+    private GameManager _gameManager;
+    private GameClient.Networking.MatchGameplayBridge _matchBridge;
+
+    public bool IsPvPMode
+    {
+        get
+        {
+            if (_getHit == null) _getHit = GetComponent<GetHit>();
+            if (_getHit != null && _getHit.serverControlledHealth)
+                return true;
+            if (_matchBridge == null)
+                _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+            return _matchBridge != null;
+        }
+    }
 
     private void Start()
     {
         _shooting = GetComponentInChildren<Shooting>(true);
         _controller = GetComponent<Controller>();
         _healthBar = FindFirstObjectByType<HealthBar>();
+        _getHit = GetComponent<GetHit>();
+        _gameManager = FindFirstObjectByType<GameManager>();
+        _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+
+        if (IsPvPMode)
+        {
+            freeTrainingMode = false;
+            WeaponData starterPistol = FindWeaponById("fn_five_seven");
+            if (starterPistol != null)
+                defaultWeapon = starterPistol;
+        }
 
         if (defaultWeapon == null && availableWeapons.Count > 0)
             defaultWeapon = availableWeapons[0];
 
-        if (defaultWeapon != null && _shooting != null)
+        if (defaultWeapon != null)
         {
-            CurrentWeapon = defaultWeapon;
-            _shooting.EquipWeapon(defaultWeapon);
-            OnWeaponEquipped?.Invoke(defaultWeapon);
+            _ownedWeaponIds.Add(NormalizeWeaponKey(defaultWeapon));
+            if (_shooting != null)
+            {
+                CurrentWeapon = defaultWeapon;
+                _shooting.EquipWeapon(defaultWeapon);
+                OnWeaponEquipped?.Invoke(defaultWeapon);
+            }
+        }
+
+        if (_healthBar != null)
+            _healthBar.SetMoney(currentMoney);
+        OnMoneyChanged?.Invoke(currentMoney);
+    }
+
+    private void Update()
+    {
+        if (availableWeapons == null || availableWeapons.Count == 0)
+            return;
+
+        if (BuyMenuController.IsBuyMenuOpen || InMatchChatController.IsChatOpen || KeyBindManager.IsListeningForKey)
+            return;
+
+        if (_gameManager != null && _gameManager.IsGameplayPaused)
+            return;
+
+        if (_getHit != null && _getHit.IsDead)
+            return;
+
+        if (_matchBridge != null && _matchBridge.MatchEnded)
+            return;
+
+        for (int i = 0; i < 6 && i < availableWeapons.Count; i++)
+        {
+            if (Input.GetKeyDown(KeyCode.Alpha1 + i))
+            {
+                WeaponData target = availableWeapons[i];
+                if (target != null && target != CurrentWeapon)
+                {
+                    if (IsPvPMode)
+                    {
+                        if (IsWeaponOwned(target) || CanOpenPvPBuyWindow())
+                            TryBuyAndEquip(target, out _);
+                    }
+                    else
+                    {
+                        TryBuyAndEquip(target, out _);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    public bool IsWeaponOwned(WeaponData weapon)
+    {
+        if (weapon == null) return false;
+        if (!IsPvPMode && freeTrainingMode) return true;
+        return _ownedWeaponIds.Contains(NormalizeWeaponKey(weapon));
+    }
+
+    public int GetArmorPurchaseCost()
+    {
+        int armor = CurrentArmor;
+        if (armor >= MaxArmor) return 0;
+        return armor > 0 ? ArmorRepairPrice : ArmorPrice;
+    }
+
+    public bool CanOpenPvPBuyWindow()
+    {
+        if (!IsPvPMode) return true;
+        if (_matchBridge == null)
+            _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+        return _matchBridge == null || _matchBridge.IsBuyWindowOpen;
+    }
+
+    public void SyncFromServer(int money, int armor, string equippedWeaponId, string[] ownedWeaponIds)
+    {
+        currentMoney = Mathf.Max(0, money);
+        if (_healthBar == null) _healthBar = FindFirstObjectByType<HealthBar>();
+        if (_healthBar != null)
+            _healthBar.SetMoney(currentMoney);
+
+        if (_getHit == null) _getHit = GetComponent<GetHit>();
+        if (_getHit != null && armor >= 0)
+            _getHit.SetArmor(armor, notifyBroken: false);
+
+        if (ownedWeaponIds != null && ownedWeaponIds.Length > 0)
+        {
+            _ownedWeaponIds.Clear();
+            for (int i = 0; i < ownedWeaponIds.Length; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(ownedWeaponIds[i]))
+                    _ownedWeaponIds.Add(ownedWeaponIds[i].Trim());
+            }
+        }
+        else if (defaultWeapon != null)
+        {
+            _ownedWeaponIds.Add(NormalizeWeaponKey(defaultWeapon));
+        }
+
+        if (!string.IsNullOrWhiteSpace(equippedWeaponId))
+        {
+            WeaponData target = FindWeaponById(equippedWeaponId);
+            if (target != null && target != CurrentWeapon)
+            {
+                EquipWeaponLocalOnly(target);
+            }
         }
 
         OnMoneyChanged?.Invoke(currentMoney);
@@ -64,6 +202,41 @@ public class WeaponInventory : MonoBehaviour
             return false;
         }
 
+        if (IsPvPMode)
+        {
+            string key = NormalizeWeaponKey(weapon);
+            bool alreadyOwned = _ownedWeaponIds.Contains(key);
+
+            if (!alreadyOwned && !CanOpenPvPBuyWindow())
+            {
+                feedback = "Đã hết thời gian mua đồ! Chờ Round sau.";
+                return false;
+            }
+
+            if (!alreadyOwned && currentMoney < weapon.price)
+            {
+                feedback = $"Không đủ tiền! Cần ${weapon.price:N0}.";
+                return false;
+            }
+
+            if (!alreadyOwned)
+            {
+                currentMoney -= weapon.price;
+                _ownedWeaponIds.Add(key);
+                if (_healthBar != null) _healthBar.SetMoney(currentMoney);
+                OnMoneyChanged?.Invoke(currentMoney);
+            }
+
+            EquipWeaponLocalOnly(weapon);
+            if (_matchBridge == null)
+                _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+            if (_matchBridge != null)
+                _ = _matchBridge.RequestServerBuyAsync("weapon", key);
+
+            feedback = alreadyOwned ? $"Đã chuyển: {weapon.weaponName}" : $"Đã mua: {weapon.weaponName} (-${weapon.price:N0})";
+            return true;
+        }
+
         if (!freeTrainingMode)
         {
             if (currentMoney < weapon.price)
@@ -72,19 +245,76 @@ public class WeaponInventory : MonoBehaviour
                 return false;
             }
             currentMoney -= weapon.price;
+            if (_healthBar != null) _healthBar.SetMoney(currentMoney);
             OnMoneyChanged?.Invoke(currentMoney);
         }
 
-        if (CurrentWeapon != null && CurrentWeapon != weapon)
-            PreviousWeapon = CurrentWeapon;
-        else if (PreviousWeapon == null)
-            PreviousWeapon = weapon;
-
-        CurrentWeapon = weapon;
-        _shooting.EquipWeapon(weapon);
-        OnWeaponEquipped?.Invoke(weapon);
-
+        _ownedWeaponIds.Add(NormalizeWeaponKey(weapon));
+        EquipWeaponLocalOnly(weapon);
         feedback = $"Đã trang bị: {weapon.weaponName}";
+        return true;
+    }
+
+    public bool TryBuyArmor(out string feedback)
+    {
+        feedback = string.Empty;
+        if (_getHit == null) _getHit = GetComponent<GetHit>();
+        if (_getHit == null)
+        {
+            feedback = "Không tìm thấy component GetHit.";
+            return false;
+        }
+
+        if (_getHit.CurrentArmor >= MaxArmor)
+        {
+            feedback = $"Giáp đã đầy ({MaxArmor}/{MaxArmor} AP)!";
+            return false;
+        }
+
+        int cost = GetArmorPurchaseCost();
+
+        if (IsPvPMode)
+        {
+            if (!CanOpenPvPBuyWindow())
+            {
+                feedback = "Đã hết thời gian mua đồ! Chờ Round sau.";
+                return false;
+            }
+
+            if (currentMoney < cost)
+            {
+                feedback = $"Không đủ tiền! Cần ${cost:N0}.";
+                return false;
+            }
+
+            currentMoney -= cost;
+            _getHit.SetArmor(MaxArmor, notifyBroken: false);
+            if (_healthBar != null) _healthBar.SetMoney(currentMoney);
+            OnMoneyChanged?.Invoke(currentMoney);
+
+            if (_matchBridge == null)
+                _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+            if (_matchBridge != null)
+                _ = _matchBridge.RequestServerBuyAsync("armor", "tactical_armor");
+
+            feedback = $"Đã trang bị Giáp +{MaxArmor} AP (-35% ST) [-${cost:N0}]";
+            return true;
+        }
+
+        if (!freeTrainingMode)
+        {
+            if (currentMoney < cost)
+            {
+                feedback = $"Không đủ tiền! Cần ${cost:N0}.";
+                return false;
+            }
+            currentMoney -= cost;
+            if (_healthBar != null) _healthBar.SetMoney(currentMoney);
+            OnMoneyChanged?.Invoke(currentMoney);
+        }
+
+        _getHit.SetArmor(MaxArmor, notifyBroken: false);
+        feedback = $"Đã trang bị Giáp +{MaxArmor} AP (-35% ST)!";
         return true;
     }
 
@@ -125,6 +355,48 @@ public class WeaponInventory : MonoBehaviour
     public void RefillMoney(int amount = 16000)
     {
         currentMoney = Mathf.Max(0, amount);
+        if (_healthBar != null) _healthBar.SetMoney(currentMoney);
         OnMoneyChanged?.Invoke(currentMoney);
+    }
+
+    private void EquipWeaponLocalOnly(WeaponData weapon)
+    {
+        if (weapon == null || _shooting == null)
+            return;
+
+        if (CurrentWeapon != null && CurrentWeapon != weapon)
+            PreviousWeapon = CurrentWeapon;
+        else if (PreviousWeapon == null)
+            PreviousWeapon = weapon;
+
+        CurrentWeapon = weapon;
+        _shooting.EquipWeapon(weapon);
+        OnWeaponEquipped?.Invoke(weapon);
+    }
+
+    private WeaponData FindWeaponById(string weaponId)
+    {
+        if (string.IsNullOrWhiteSpace(weaponId) || availableWeapons == null)
+            return null;
+
+        string target = weaponId.Trim();
+        for (int i = 0; i < availableWeapons.Count; i++)
+        {
+            WeaponData w = availableWeapons[i];
+            if (w == null) continue;
+            if (string.Equals(w.weaponId, target, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(NormalizeWeaponKey(w), target, StringComparison.OrdinalIgnoreCase))
+            {
+                return w;
+            }
+        }
+        return null;
+    }
+
+    private static string NormalizeWeaponKey(WeaponData weapon)
+    {
+        return weapon != null && !string.IsNullOrWhiteSpace(weapon.weaponId)
+            ? weapon.weaponId.Trim().ToLowerInvariant()
+            : string.Empty;
     }
 }

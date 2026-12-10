@@ -20,6 +20,12 @@ public class RunEffect : MonoBehaviour
 
     void Start()
     {
+        if (GetComponent<RemotePlayerIdentity>() != null || GetComponent<Controller>() == null)
+        {
+            enabled = false;
+            return;
+        }
+
         controller = GetComponent<Controller>();
         rb = GetComponent<Rigidbody>();
         getHit = GetComponent<GetHit>();

@@ -553,31 +553,37 @@ public static class ApplyGameUITheme
         // Action Buttons (with persistent OnClick listeners to MainMenuUI)
         Button playMatchBtn = CreateMenuActionButton(
             containerRect, "PlayMatchButton", "PLAY MATCH", theme.iconPlay, theme.pillOutline,
-            480f, 72f, theme, yOffset: 78f,
+            480f, 68f, theme, yOffset: 88f,
             ColOutlineIdle, ColOutlineHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(playMatchBtn.onClick, new UnityAction(mainMenuUI.OnPlayMatchClicked));
 
         Button trainingBtn = CreateMenuActionButton(
             containerRect, "TestSceneButton", "TRAINING GROUND", theme.iconPlay, theme.pillSolidSoft,
-            480f, 66f, theme, yOffset: -4f,
+            480f, 60f, theme, yOffset: 12f,
             ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(trainingBtn.onClick, new UnityAction(mainMenuUI.OnPlayGameClicked));
 
         Button leaderboardBtn = CreateMenuActionButton(
             containerRect, "LeaderboardButton", "LEADERBOARD", theme.iconUser, theme.pillSolidSoft,
-            480f, 66f, theme, yOffset: -82f,
+            480f, 58f, theme, yOffset: -56f,
             ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(leaderboardBtn.onClick, new UnityAction(mainMenuUI.OnLeaderboardClicked));
 
+        Button settingsBtn = CreateMenuActionButton(
+            containerRect, "SettingsButton", "SETTINGS", theme.iconOtpKey, theme.pillSolidSoft,
+            480f, 58f, theme, yOffset: -122f,
+            ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
+        UnityEventTools.AddVoidPersistentListener(settingsBtn.onClick, new UnityAction(mainMenuUI.OnSettingsClicked));
+
         Button logoutBtn = CreateMenuActionButton(
             containerRect, "LogOutButton", "LOG OUT", theme.iconLogout, theme.pillSolidSoft,
-            480f, 62f, theme, yOffset: -158f,
+            480f, 56f, theme, yOffset: -188f,
             ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(logoutBtn.onClick, new UnityAction(mainMenuUI.OnLogoutClicked));
 
         Button exitBtn = CreateMenuActionButton(
             containerRect, "ExitButton", "EXIT", theme.iconExit, theme.pillSolidSoft,
-            480f, 58f, theme, yOffset: -230f,
+            480f, 54f, theme, yOffset: -252f,
             new Color(1f, 1f, 1f, 0.72f), ColExitHover, new Color(0.85f, 0.34f, 0.34f, 1f),
             new Color(1f, 1f, 1f, 0.85f), ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(exitBtn.onClick, new UnityAction(mainMenuUI.OnExitClicked));
@@ -612,6 +618,9 @@ public static class ApplyGameUITheme
         // Leaderboard Overlay (hidden by default, bound in LeaderboardPanelController.Awake)
         CreateLeaderboardOverlay(canvasRect, theme, out LeaderboardPanelController leaderboardCtrl);
 
+        // Settings Overlay (instantiated from Assets/Prefab/UI/SettingsMenuPanel.prefab)
+        SettingsMenuController settingsCtrl = AttachMainMenuSettingsOverlay(canvasRect);
+
         // Wire SerializedObject on MainMenuUI
         var so = new SerializedObject(mainMenuUI);
         so.FindProperty("usernameText").objectReferenceValue = playerNameText;
@@ -622,12 +631,13 @@ public static class ApplyGameUITheme
         so.FindProperty("cancelMatchmakingButton").objectReferenceValue = cancelMmBtn;
         so.FindProperty("soloTestButton").objectReferenceValue = soloTestBtn;
         so.FindProperty("leaderboardPanelController").objectReferenceValue = leaderboardCtrl;
+        so.FindProperty("settingsMenuController").objectReferenceValue = settingsCtrl;
         so.ApplyModifiedPropertiesWithoutUndo();
 
         EditorUtility.SetDirty(mainMenuUI);
         EditorSceneManager.MarkSceneDirty(scene);
         EditorSceneManager.SaveScene(scene);
-        Debug.Log("[ApplyGameUITheme] Applied Warm Sunset Minimalist Glass theme (with MatchmakingPanel + LeaderboardPanel) to MainMenuUI.unity.");
+        Debug.Log("[ApplyGameUITheme] Applied Warm Sunset Minimalist Glass theme (with MatchmakingPanel + LeaderboardPanel + SettingsMenuPanel) to MainMenuUI.unity.");
     }
 
     private static void CreateMatchmakingOverlay(
@@ -924,6 +934,39 @@ public static class ApplyGameUITheme
         lbSo.ApplyModifiedPropertiesWithoutUndo();
 
         panelGo.SetActive(false);
+    }
+
+    private static SettingsMenuController AttachMainMenuSettingsOverlay(RectTransform parent)
+    {
+        GameObject prefab = ApplyTrainingGroundUI.EnsureSettingsMenuPrefabUpToDate();
+        if (prefab == null)
+        {
+            Debug.LogWarning("[ApplyGameUITheme] Không thể tạo hoặc nạp 'Assets/Prefab/UI/SettingsMenuPanel.prefab'. Hãy chạy Tools/UI/Build SettingsMenuPanel Prefab Only để kiểm tra.");
+            return null;
+        }
+
+        GameObject instance = PrefabUtility.InstantiatePrefab(prefab, parent) as GameObject;
+        if (instance == null)
+            instance = Object.Instantiate(prefab, parent);
+        instance.name = "SettingsMenuPanel";
+
+        var canvas = instance.GetComponent<Canvas>();
+        if (canvas == null) canvas = instance.AddComponent<Canvas>();
+        canvas.overrideSorting = true;
+        canvas.sortingOrder = 7;
+
+        if (instance.GetComponent<GraphicRaycaster>() == null)
+            instance.AddComponent<GraphicRaycaster>();
+
+        var cg = instance.GetComponent<CanvasGroup>();
+        if (cg != null)
+        {
+            cg.alpha = 0f;
+            cg.interactable = false;
+            cg.blocksRaycasts = false;
+        }
+
+        return instance.GetComponent<SettingsMenuController>();
     }
 
     private static Button CreatePillTabButton(
@@ -1904,9 +1947,10 @@ public static class ApplyGameUITheme
                 if (menuUI.cancelMatchmakingButton == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.cancelMatchmakingButton"); issues++; }
                 if (menuUI.soloTestButton == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.soloTestButton"); issues++; }
                 if (menuUI.leaderboardPanelController == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.leaderboardPanelController"); issues++; }
+                if (menuUI.settingsMenuController == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.settingsMenuController"); issues++; }
             }
 
-            string[] menuButtons = { "PlayMatchButton", "TestSceneButton", "LeaderboardButton", "LogOutButton", "ExitButton" };
+            string[] menuButtons = { "PlayMatchButton", "TestSceneButton", "LeaderboardButton", "SettingsButton", "LogOutButton", "ExitButton" };
             foreach (string bn in menuButtons)
             {
                 Button found = null;

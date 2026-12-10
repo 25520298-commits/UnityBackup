@@ -25,6 +25,12 @@ public class GameAudioLibrary : ScriptableObject
     public AudioClip deathClip;
     public AudioClip runClip;
     public AudioClip uiClickClip;
+    public AudioClip uiHoverClip;
+
+    [Header("Matchmaking SFX")]
+    public AudioClip matchmakingStartClip;
+    public AudioClip matchmakingCancelClip;
+    public AudioClip matchFoundClip;
 
     public AudioClip GetWeaponFireClip(string weaponIdOrServerKey)
     {

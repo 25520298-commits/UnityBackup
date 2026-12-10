@@ -23,6 +23,7 @@ namespace GameClient.Networking
         public const long OP_ENDED = NakamaManager.OP_ENDED;           // 5
         public const long OP_STATE_SYNC = NakamaManager.OP_STATE_SYNC; // 6
         public const long OP_CHAT = NakamaManager.OP_CHAT;             // 8
+        public const long OP_BUY = NakamaManager.OP_BUY;               // 9
 
         [Header("Cấu hình tìm trận mặc định")]
         [SerializeField] private string defaultMode = "deathmatch";
@@ -42,6 +43,7 @@ namespace GameClient.Networking
 
         private readonly Dictionary<string, RemotePlayerState> _remotePlayers = new Dictionary<string, RemotePlayerState>();
         private readonly Dictionary<string, RemotePlayerIdentity> _remoteIdentities = new Dictionary<string, RemotePlayerIdentity>();
+        private readonly HashSet<string> _notifiedJoinedUsers = new HashSet<string>();
 
         public static NakamaMatchSync ActiveInstance { get; private set; }
 
@@ -66,6 +68,7 @@ namespace GameClient.Networking
         public event Action<string> OnMatchEndedRawReceived;
         public event Action<string> OnStateSyncRawReceived;
         public event Action<ChatPayload> OnChatReceived;
+        public event Action<BuyResponsePayload> OnBuyResultReceived;
 
         public bool IsInMatch => NakamaManager.Instance != null && NakamaManager.Instance.IsInMatch;
         public string LocalUserId => NakamaManager.Instance != null ? NakamaManager.Instance.LocalUserId : string.Empty;
@@ -225,7 +228,8 @@ namespace GameClient.Networking
             if (Interlocked.CompareExchange(ref _isSendingMove, 1, 0) != 0)
                 return;
 
-            var currentPos = localPlayerTransform.position;
+            var rawPos = localPlayerTransform.position;
+            var currentPos = MapSpawnPointsRegistry.RootPositionToFeetPosition(rawPos, localPlayerTransform);
             var currentRot = localPlayerTransform.rotation;
 
             if (_hasLastSentPosition)
@@ -364,6 +368,27 @@ namespace GameClient.Networking
             }
         }
 
+        public async Task SendBuyRequestAsync(string itemType, string itemId)
+        {
+            if (!IsInMatch || NakamaManager.Instance == null)
+                return;
+
+            var payload = new BuyRequestPayload
+            {
+                itemType = itemType ?? string.Empty,
+                itemId = itemId ?? string.Empty
+            };
+            string json = JsonUtility.ToJson(payload);
+            try
+            {
+                await NakamaManager.Instance.SendMatchDataAsync(OP_BUY, json);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[NakamaMatchSync] Gửi OP_BUY thất bại: {ex.Message}");
+            }
+        }
+
         // ==================== 3. XỬ LÝ CALLBACK TỪ NakamaManager (ĐÃ Ở MAIN THREAD) ====================
 
         private void HandleManagerMatchJoined(IMatch joinedMatch)
@@ -385,7 +410,8 @@ namespace GameClient.Networking
                 if (!IsSelf(presence.UserId))
                 {
                     EnsureRemotePlayerSpawned(presence);
-                    OnOpponentJoined?.Invoke(presence);
+                    if (_notifiedJoinedUsers.Add(presence.UserId))
+                        OnOpponentJoined?.Invoke(presence);
                 }
             }
         }
@@ -414,7 +440,8 @@ namespace GameClient.Networking
                         continue;
 
                     EnsureRemotePlayerSpawned(joined);
-                    OnOpponentJoined?.Invoke(joined);
+                    if (_notifiedJoinedUsers.Add(joined.UserId))
+                        OnOpponentJoined?.Invoke(joined);
                 }
             }
 
@@ -493,6 +520,14 @@ namespace GameClient.Networking
                         OnChatReceived?.Invoke(chat);
                     }
                     break;
+
+                case OP_BUY:
+                    var buyResp = JsonUtility.FromJson<BuyResponsePayload>(json);
+                    if (buyResp != null)
+                    {
+                        OnBuyResultReceived?.Invoke(buyResp);
+                    }
+                    break;
             }
         }
 
@@ -513,7 +548,13 @@ namespace GameClient.Networking
                 remote = CreateRemotePlayerEntry(effectiveUserId, effectiveUserId);
             }
 
-            var targetPos = new Vector3(move.x, move.y, move.z);
+            if (remote.Transform == localPlayerTransform && localPlayerTransform != null)
+                return;
+
+            var rawFeetPos = new Vector3(move.x, move.y, move.z);
+            var targetPos = remote.Transform != null
+                ? MapSpawnPointsRegistry.FeetPositionToRootPosition(rawFeetPos, remote.Transform)
+                : rawFeetPos;
             var targetRot = new Quaternion(move.qx, move.qy, move.qz, move.qw);
             if (targetRot.x == 0f && targetRot.y == 0f && targetRot.z == 0f && targetRot.w == 0f)
             {
@@ -561,11 +602,12 @@ namespace GameClient.Networking
 
                 if (localGetHit != null)
                 {
-                    localGetHit.ApplyServerRespawn(pos, rot, respawn.hp);
+                    localGetHit.ApplyServerRespawn(pos, rot, respawn.hp, respawn.armor);
                 }
                 else if (localPlayerTransform != null)
                 {
-                    localPlayerTransform.SetPositionAndRotation(pos, rot);
+                    Vector3 rootPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(pos, localPlayerTransform);
+                    localPlayerTransform.SetPositionAndRotation(rootPos, rot);
                 }
 
                 _hasLastSentPosition = false;
@@ -574,7 +616,10 @@ namespace GameClient.Networking
 
             if (_remotePlayers.TryGetValue(respawn.userId, out var remote))
             {
-                remote.TargetPosition = pos;
+                Vector3 remoteRootPos = remote.Transform != null
+                    ? MapSpawnPointsRegistry.FeetPositionToRootPosition(pos, remote.Transform)
+                    : pos;
+                remote.TargetPosition = remoteRootPos;
                 remote.TargetRotation = rot;
                 remote.Velocity = Vector3.zero;
                 remote.LastPacketTime = Time.time;
@@ -582,11 +627,11 @@ namespace GameClient.Networking
 
                 if (_remoteIdentities.TryGetValue(respawn.userId, out var identity) && identity != null)
                 {
-                    identity.ApplyServerRespawn(respawn.hp, pos, rot);
+                    identity.ApplyServerRespawn(respawn.hp, remoteRootPos, rot, respawn.armor);
                 }
                 else if (remote.Transform != null)
                 {
-                    remote.Transform.SetPositionAndRotation(pos, rot);
+                    remote.Transform.SetPositionAndRotation(remoteRootPos, rot);
                 }
             }
         }
@@ -628,7 +673,7 @@ namespace GameClient.Networking
                 }
             }
 
-            return MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(rawPos, 0.35f, localPlayerTransform);
+            return MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(rawPos, 0.04f, localPlayerTransform);
         }
 
         public bool TryGetRemotePlayer(string userId, out RemotePlayerIdentity identity)
@@ -674,9 +719,16 @@ namespace GameClient.Networking
                 var remote = kvp.Value;
                 if (!remote.HasReceivedMove || remote.Transform == null)
                     continue;
+                if (remote.Transform == localPlayerTransform && localPlayerTransform != null)
+                    continue;
 
-                var elapsedSincePacket = Mathf.Clamp(Time.time - remote.LastPacketTime, 0f, maxExtrapolationSeconds);
-                var predictedTarget = remote.TargetPosition + remote.Velocity * elapsedSincePacket;
+                float age = Time.time - remote.LastPacketTime;
+                float elapsedSincePacket = age <= 0.12f ? Mathf.Clamp(age, 0f, maxExtrapolationSeconds) : 0f;
+                Vector3 clampedVel = new Vector3(
+                    remote.Velocity.x,
+                    Mathf.Clamp(remote.Velocity.y, -25f, 25f),
+                    remote.Velocity.z);
+                Vector3 predictedTarget = remote.TargetPosition + clampedVel * elapsedSincePacket;
 
                 remote.Transform.position = Vector3.Lerp(remote.Transform.position, predictedTarget, posFactor);
                 remote.Transform.rotation = Quaternion.Slerp(remote.Transform.rotation, remote.TargetRotation, rotFactor);
@@ -763,6 +815,7 @@ namespace GameClient.Networking
 
             _remotePlayers.Remove(userId);
             _remoteIdentities.Remove(userId);
+            _notifiedJoinedUsers.Remove(userId);
         }
 
         private void ClearAllRemotePlayers()
@@ -780,6 +833,7 @@ namespace GameClient.Networking
 
             _remotePlayers.Clear();
             _remoteIdentities.Clear();
+            _notifiedJoinedUsers.Clear();
         }
 
         private bool IsSelf(string userId)
@@ -832,8 +886,14 @@ namespace GameClient.Networking
             public int newHp;
             public bool killed;
             public int attackerKills;
+            public int attackerAssists;
+            public int attackerScore;
             public int targetDeaths;
             public bool isHeadshot;
+            public int newArmor = -1;
+            public int armorAbsorbed;
+            public bool armorBroken;
+            public int attackerMoney = -1;
         }
 
         [Serializable]
@@ -842,6 +902,8 @@ namespace GameClient.Networking
             public string userId;
             public string team;
             public int hp;
+            public int armor;
+            public string weaponId;
             public float x;
             public float y;
             public float z;
@@ -876,6 +938,26 @@ namespace GameClient.Networking
             public string team;
             public string text;
             public long sentAtUnix;
+        }
+
+        [Serializable]
+        private sealed class BuyRequestPayload
+        {
+            public string itemType;
+            public string itemId;
+        }
+
+        [Serializable]
+        public sealed class BuyResponsePayload
+        {
+            public bool ok;
+            public string itemType;
+            public string itemId;
+            public int money;
+            public int armor;
+            public string equippedWeapon;
+            public string[] ownedWeapons;
+            public string message;
         }
     }
 }
