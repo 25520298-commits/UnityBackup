@@ -15,10 +15,15 @@ public class GetHit : MonoBehaviour
     public Transform spawnPoint;
     public float respawnDelay = 2.0f;
 
+    [Header("Multiplayer (Server-Authoritative)")]
+    [Tooltip("Bật trên Map1 PvP: bỏ sát thương local & coroutine respawn 2s, chờ OP_DAMAGE và OP_RESPAWN 3s từ Nakama Server.")]
+    public bool serverControlledHealth = false;
+
     public bool IsDead => isDead;
 
     private bool isInvincible = false;
     private bool isDead = false;
+    private bool _isInitialized = false;
 
     private Renderer rend;
     private Collider col;
@@ -35,8 +40,27 @@ public class GetHit : MonoBehaviour
     private Transform[] allChildren;
     private bool[] childrenActiveStates;
 
-    void Start()
+    private void Awake()
     {
+        EnsureInitialized();
+    }
+
+    private void Start()
+    {
+        EnsureInitialized();
+
+        if (healthBar == null)
+            Debug.LogError("GetHit: HealthBar chưa được gán!", this);
+        else if (playerController != null)
+            healthBar.SetMaxHealth(playerController.maxHealth);
+    }
+
+    private void EnsureInitialized()
+    {
+        if (_isInitialized)
+            return;
+
+        _isInitialized = true;
         playerController = GetComponent<Controller>();
         rend = GetComponent<Renderer>();
         col = GetComponent<Collider>();
@@ -48,20 +72,21 @@ public class GetHit : MonoBehaviour
         initialSpawnPos = transform.position;
         initialSpawnRot = transform.rotation;
 
-        if (healthBar == null)
-            Debug.LogError("GetHit: HealthBar chưa được gán!", this);
-        else if (playerController != null)
-            healthBar.SetMaxHealth(playerController.maxHealth);
-
-        if (rend != null && rend.material.HasProperty("_Color"))
+        if (rend != null && rend.material != null && rend.material.HasProperty("_Color"))
             originalColor = rend.material.color;
 
         allChildren = GetComponentsInChildren<Transform>(true);
         childrenActiveStates = new bool[allChildren.Length];
+        for (int i = 0; i < allChildren.Length; i++)
+        {
+            if (allChildren[i] != null)
+                childrenActiveStates[i] = allChildren[i].gameObject.activeSelf;
+        }
     }
 
     private void OnTriggerEnter(Collider hitInfo)
     {
+        if (serverControlledHealth) return;
         if (isDead || isInvincible) return;
         if (hitInfo == null) return;
 
@@ -90,7 +115,8 @@ public class GetHit : MonoBehaviour
 
     public void TakeHit(float damage, Vector3 hitPoint, Vector3 hitDirection)
     {
-        if (isDead) return;
+        EnsureInitialized();
+        if (serverControlledHealth || isDead) return;
 
         if (healthBar != null)
             healthBar.TakeDamage(damage);
@@ -102,6 +128,45 @@ public class GetHit : MonoBehaviour
             StartCoroutine(DieAndRespawn(hitDirection));
         else
             StartCoroutine(Invincible());
+    }
+
+    /// <summary>
+    /// Nhận cập nhật máu & trạng thái tử vong trực tiếp từ Nakama Server (OP_DAMAGE / OP_STATE_SYNC).
+    /// </summary>
+    public void ApplyServerHealthUpdate(int newHp, bool killed, Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot = false)
+    {
+        EnsureInitialized();
+        if (healthBar != null)
+            healthBar.SetHealth(newHp);
+
+        if (visualController != null && !isDead)
+        {
+            Vector3 fxPoint = hitPoint != Vector3.zero ? hitPoint : transform.position + Vector3.up;
+            Vector3 fxDir = hitDirection.sqrMagnitude > 0.0001f ? hitDirection.normalized : -transform.forward;
+            visualController.PlayHitReaction(fxPoint, fxDir, isHeadshot);
+        }
+
+        if ((killed || newHp <= 0) && !isDead)
+        {
+            StopAllCoroutines();
+            EnterDeadState(hitDirection);
+        }
+    }
+
+    /// <summary>
+    /// Nhận lệnh hồi sinh từ Nakama Server (OP_RESPAWN sau 3s).
+    /// </summary>
+    public void ApplyServerRespawn(Vector3 spawnPos, Quaternion spawnRot, int hp = 100)
+    {
+        EnsureInitialized();
+        StopAllCoroutines();
+        float maxHp = playerController != null ? playerController.maxHealth : 100f;
+        if (healthBar != null)
+            healthBar.SetMaxHealth(maxHp);
+
+        float targetHp = hp > 0 ? hp : maxHp;
+        RestoreAliveState(spawnPos, spawnRot, targetHp);
+        Debug.Log($"<color=green>[Player] Hồi sinh theo lệnh Server tại {spawnPos} (HP={targetHp})!</color>");
     }
 
     private IEnumerator Invincible()
@@ -127,15 +192,31 @@ public class GetHit : MonoBehaviour
     // ==================== LOGIC CHẾT VÀ HỒI SINH ====================
     private IEnumerator DieAndRespawn(Vector3 hitDirection)
     {
-        if (isDead) yield break;
+        if (isDead || serverControlledHealth) yield break;
+        EnterDeadState(hitDirection);
+
+        yield return new WaitForSeconds(respawnDelay);
+
+        Respawn();
+    }
+
+    private void EnterDeadState(Vector3 hitDirection)
+    {
+        EnsureInitialized();
+        if (isDead) return;
         isDead = true;
+        GameAudioManager.EnsureInstance().PlayDeathAt(transform.position, true);
         Debug.Log("<color=red>[Player] Đã chết! Đang chờ hồi sinh...</color>");
 
         if (playerController != null)
         {
             playerController.enabled = false;
             Rigidbody rb = GetComponent<Rigidbody>();
-            if (rb != null) rb.linearVelocity = Vector3.zero;
+            if (rb != null)
+            {
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
         }
 
         if (playerShooting != null)
@@ -168,34 +249,46 @@ public class GetHit : MonoBehaviour
         else
         {
             if (rend != null) rend.enabled = false;
-            for (int i = 0; i < allChildren.Length; i++)
+            if (allChildren != null && childrenActiveStates != null)
             {
-                if (allChildren[i] == transform) continue;
-                childrenActiveStates[i] = allChildren[i].gameObject.activeSelf;
-                allChildren[i].gameObject.SetActive(false);
+                for (int i = 0; i < allChildren.Length; i++)
+                {
+                    if (allChildren[i] == null || allChildren[i] == transform) continue;
+                    childrenActiveStates[i] = allChildren[i].gameObject.activeSelf;
+                    allChildren[i].gameObject.SetActive(false);
+                }
             }
         }
-
-        yield return new WaitForSeconds(respawnDelay);
-
-        Respawn();
     }
 
     private void Respawn()
     {
-        if (spawnPoint != null)
-        {
-            transform.position = spawnPoint.position;
-            transform.rotation = spawnPoint.rotation;
-        }
-        else
-        {
-            transform.position = initialSpawnPos;
-            transform.rotation = initialSpawnRot;
-        }
+        Vector3 targetPos = spawnPoint != null ? spawnPoint.position : initialSpawnPos;
+        Quaternion targetRot = spawnPoint != null ? spawnPoint.rotation : initialSpawnRot;
+        float targetHp = playerController != null ? playerController.maxHealth : 100f;
 
         if (healthBar != null && playerController != null)
-            healthBar.SetMaxHealth(playerController.maxHealth);
+            healthBar.SetMaxHealth(targetHp);
+
+        RestoreAliveState(targetPos, targetRot, targetHp);
+        Debug.Log("<color=green>[Player] Đã hồi sinh!</color>");
+    }
+
+    private void RestoreAliveState(Vector3 targetPos, Quaternion targetRot, float targetHp)
+    {
+        EnsureInitialized();
+        transform.SetPositionAndRotation(targetPos, targetRot);
+        Rigidbody rb = GetComponent<Rigidbody>();
+        if (rb != null)
+        {
+            rb.position = targetPos;
+            rb.rotation = targetRot;
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+        }
+
+        if (healthBar != null)
+            healthBar.SetHealth(targetHp);
 
         if (allColliders != null)
         {
@@ -217,11 +310,14 @@ public class GetHit : MonoBehaviour
         else
         {
             if (rend != null) rend.enabled = true;
-            for (int i = 0; i < allChildren.Length; i++)
+            if (allChildren != null && childrenActiveStates != null)
             {
-                if (allChildren[i] == transform) continue;
-                if (childrenActiveStates[i])
-                    allChildren[i].gameObject.SetActive(true);
+                for (int i = 0; i < allChildren.Length; i++)
+                {
+                    if (allChildren[i] == null || allChildren[i] == transform) continue;
+                    if (childrenActiveStates[i])
+                        allChildren[i].gameObject.SetActive(true);
+                }
             }
         }
 
@@ -239,6 +335,5 @@ public class GetHit : MonoBehaviour
 
         isDead = false;
         isInvincible = false;
-        Debug.Log("<color=green>[Player] Đã hồi sinh!</color>");
     }
 }

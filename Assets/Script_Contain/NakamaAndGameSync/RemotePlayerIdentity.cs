@@ -1,0 +1,336 @@
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+/// <summary>
+/// Đại diện cho người chơi đối thủ (Remote Player) trong trận Multiplayer PvP qua Nakama.
+/// Quản lý UserId, Username, Team, HP hiển thị, trạng thái sống/chết, hiệu ứng hình ảnh
+/// (SweetPotatoVisualController / FloatingWeaponController) và thanh máu/tên trên đầu nhân vật.
+/// </summary>
+public class RemotePlayerIdentity : MonoBehaviour
+{
+    [Header("Identity & Combat State")]
+    [SerializeField] private string userId;
+    [SerializeField] private string username = "Opponent";
+    [SerializeField] private string team = "Solo";
+    [SerializeField] private int maxHp = 100;
+    [SerializeField] private int currentHp = 100;
+    [SerializeField] private bool isDead;
+
+    [Header("Overhead HUD Settings")]
+    [SerializeField] private bool createOverheadHud = true;
+    [SerializeField] private float hudLocalHeight = 2.65f;
+    [SerializeField] private float hudWorldScale = 0.008f;
+
+    [Header("Optional Pre-wired Visuals")]
+    [SerializeField] private SweetPotatoVisualController visualController;
+    [SerializeField] private FloatingWeaponController floatingWeapon;
+
+    private Collider[] _allColliders;
+    private Camera _cachedCamera;
+    private Transform _hudRoot;
+    private TextMeshProUGUI _nameText;
+    private Image _hpFillImage;
+    private GameObject _hudContainer;
+
+    public string UserId => userId;
+    public string Username => username;
+    public string Team => team;
+    public int MaxHp => maxHp;
+    public int CurrentHp => currentHp;
+    public bool IsDead => isDead;
+
+    private void Awake()
+    {
+        CacheReferences();
+        if (createOverheadHud)
+        {
+            EnsureOverheadHud();
+        }
+        RefreshOverheadHud();
+    }
+
+    private void LateUpdate()
+    {
+        if (_hudRoot == null || !_hudRoot.gameObject.activeSelf)
+            return;
+
+        if (_cachedCamera == null)
+            _cachedCamera = Camera.main;
+
+        if (_cachedCamera != null)
+        {
+            Vector3 lookDir = _hudRoot.position - _cachedCamera.transform.position;
+            if (lookDir.sqrMagnitude > 0.0001f)
+            {
+                _hudRoot.rotation = Quaternion.LookRotation(lookDir.normalized, Vector3.up);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Khởi tạo thông tin Remote Player ngay khi spawn hoặc khi nhận OP_STATE_SYNC.
+    /// </summary>
+    public void Initialize(string targetUserId, string targetUsername, string targetTeam = "Solo", int targetMaxHp = 100)
+    {
+        CacheReferences();
+
+        userId = targetUserId ?? string.Empty;
+        username = string.IsNullOrWhiteSpace(targetUsername)
+            ? (userId.Length > 6 ? $"Player_{userId.Substring(0, 6)}" : (!string.IsNullOrEmpty(userId) ? userId : "Opponent"))
+            : targetUsername;
+        team = string.IsNullOrWhiteSpace(targetTeam) ? "Solo" : targetTeam;
+        maxHp = Mathf.Max(1, targetMaxHp);
+        currentHp = maxHp;
+        isDead = false;
+
+        gameObject.name = $"RemotePlayer_{username}";
+
+        SetHitboxesEnabled(true);
+        if (visualController != null)
+            visualController.ResetVisualState();
+        if (floatingWeapon != null)
+            floatingWeapon.SetDeadState(false);
+
+        if (createOverheadHud)
+            EnsureOverheadHud();
+        RefreshOverheadHud();
+    }
+
+    /// <summary>
+    /// Áp dụng kết quả sát thương chuẩn từ Server (OP_DAMAGE).
+    /// </summary>
+    public void ApplyServerDamage(int newHp, bool killed, Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot)
+    {
+        CacheReferences();
+
+        currentHp = Mathf.Clamp(newHp, 0, maxHp);
+
+        if (visualController != null && !isDead)
+        {
+            Vector3 fxPoint = hitPoint != Vector3.zero ? hitPoint : transform.position + Vector3.up * 1.4f;
+            Vector3 fxDir = hitDirection.sqrMagnitude > 0.0001f ? hitDirection.normalized : -transform.forward;
+            visualController.PlayHitReaction(fxPoint, fxDir, isHeadshot);
+        }
+
+        if ((killed || currentHp <= 0) && !isDead)
+        {
+            EnterDeadState(hitDirection);
+        }
+
+        RefreshOverheadHud();
+    }
+
+    /// <summary>
+    /// Áp dụng hồi sinh từ Server (OP_RESPAWN).
+    /// </summary>
+    public void ApplyServerRespawn(int hp, Vector3 spawnPosition, Quaternion spawnRotation)
+    {
+        CacheReferences();
+
+        isDead = false;
+        currentHp = Mathf.Clamp(hp > 0 ? hp : maxHp, 1, maxHp);
+        transform.SetPositionAndRotation(spawnPosition, spawnRotation);
+
+        SetHitboxesEnabled(true);
+
+        if (visualController != null)
+            visualController.ResetVisualState();
+
+        if (floatingWeapon != null)
+        {
+            floatingWeapon.SetDeadState(false);
+            floatingWeapon.ResetRecoil();
+        }
+
+        RefreshOverheadHud();
+    }
+
+    /// <summary>
+    /// Đồng bộ trạng thái định kỳ từ OP_STATE_SYNC mà không kích hoạt lại animation chết nhiều lần.
+    /// </summary>
+    public void SyncStateFromServer(int hp, string updatedUsername = null, string updatedTeam = null)
+    {
+        CacheReferences();
+
+        if (!string.IsNullOrWhiteSpace(updatedUsername))
+            username = updatedUsername;
+        if (!string.IsNullOrWhiteSpace(updatedTeam))
+            team = updatedTeam;
+
+        currentHp = Mathf.Clamp(hp, 0, maxHp);
+        bool serverSaysDead = currentHp <= 0;
+
+        if (serverSaysDead && !isDead)
+        {
+            EnterDeadState(-transform.forward);
+        }
+        else if (!serverSaysDead && isDead)
+        {
+            isDead = false;
+            SetHitboxesEnabled(true);
+            if (visualController != null)
+                visualController.ResetVisualState();
+            if (floatingWeapon != null)
+                floatingWeapon.SetDeadState(false);
+        }
+
+        RefreshOverheadHud();
+    }
+
+    /// <summary>
+    /// Phát phản hồi giật súng khi nhận OP_SHOOT từ đối thủ.
+    /// </summary>
+    public void PlayRemoteShootFeedback()
+    {
+        if (isDead) return;
+        CacheReferences();
+        if (floatingWeapon != null)
+        {
+            floatingWeapon.TriggerRecoil();
+        }
+    }
+
+    private void EnterDeadState(Vector3 hitDirection)
+    {
+        if (isDead) return;
+        isDead = true;
+        GameAudioManager.EnsureInstance().PlayDeathAt(transform.position, false);
+        SetHitboxesEnabled(false);
+
+        if (floatingWeapon != null)
+            floatingWeapon.SetDeadState(true);
+
+        if (visualController != null)
+        {
+            Vector3 dir = hitDirection.sqrMagnitude > 0.0001f ? hitDirection.normalized : -transform.forward;
+            visualController.PlayDeathAnimation(dir);
+        }
+    }
+
+    private void CacheReferences()
+    {
+        if (_allColliders == null || _allColliders.Length == 0)
+            _allColliders = GetComponentsInChildren<Collider>(true);
+
+        if (visualController == null)
+            visualController = GetComponentInChildren<SweetPotatoVisualController>(true);
+
+        if (floatingWeapon == null)
+        {
+            floatingWeapon = GetComponentInChildren<FloatingWeaponController>(true);
+            if (floatingWeapon != null)
+                floatingWeapon.isPlayerWeapon = false;
+        }
+    }
+
+    private void SetHitboxesEnabled(bool enabledState)
+    {
+        if (_allColliders == null) return;
+        for (int i = 0; i < _allColliders.Length; i++)
+        {
+            if (_allColliders[i] != null)
+                _allColliders[i].enabled = enabledState;
+        }
+    }
+
+    private void EnsureOverheadHud()
+    {
+        if (_hudRoot != null) return;
+
+        Transform existing = transform.Find("OverheadHUD");
+        if (existing != null)
+        {
+            _hudRoot = existing;
+            _hudContainer = existing.gameObject;
+            _nameText = existing.GetComponentInChildren<TextMeshProUGUI>(true);
+            Transform fillTr = existing.Find("HpBg/HpFill");
+            if (fillTr != null)
+                _hpFillImage = fillTr.GetComponent<Image>();
+            return;
+        }
+
+        var canvasGo = new GameObject("OverheadHUD", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+        canvasGo.transform.SetParent(transform, false);
+        canvasGo.transform.localPosition = new Vector3(0f, hudLocalHeight, 0f);
+        canvasGo.transform.localScale = Vector3.one * hudWorldScale;
+
+        var canvas = canvasGo.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.WorldSpace;
+        canvas.sortingOrder = 10;
+
+        var rect = canvasGo.GetComponent<RectTransform>();
+        rect.sizeDelta = new Vector2(220f, 56f);
+
+        _hudRoot = canvasGo.transform;
+        _hudContainer = canvasGo;
+
+        // Nameplate
+        var nameGo = new GameObject("NameText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        nameGo.transform.SetParent(rect, false);
+        var nameRect = nameGo.GetComponent<RectTransform>();
+        nameRect.anchorMin = new Vector2(0f, 0.45f);
+        nameRect.anchorMax = new Vector2(1f, 1f);
+        nameRect.offsetMin = Vector2.zero;
+        nameRect.offsetMax = Vector2.zero;
+
+        _nameText = nameGo.GetComponent<TextMeshProUGUI>();
+        _nameText.alignment = TextAlignmentOptions.Center;
+        _nameText.fontSize = 24f;
+        _nameText.fontStyle = FontStyles.Bold;
+        _nameText.color = Color.white;
+        _nameText.textWrappingMode = TextWrappingModes.NoWrap;
+        _nameText.raycastTarget = false;
+
+        // HP Bar Background
+        var bgGo = new GameObject("HpBg", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        bgGo.transform.SetParent(rect, false);
+        var bgRect = bgGo.GetComponent<RectTransform>();
+        bgRect.anchorMin = new Vector2(0.08f, 0.12f);
+        bgRect.anchorMax = new Vector2(0.92f, 0.38f);
+        bgRect.offsetMin = Vector2.zero;
+        bgRect.offsetMax = Vector2.zero;
+        var bgImg = bgGo.GetComponent<Image>();
+        bgImg.color = new Color(0.08f, 0.08f, 0.10f, 0.85f);
+        bgImg.raycastTarget = false;
+
+        // HP Bar Fill
+        var fillGo = new GameObject("HpFill", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        fillGo.transform.SetParent(bgRect, false);
+        var fillRect = fillGo.GetComponent<RectTransform>();
+        fillRect.anchorMin = Vector2.zero;
+        fillRect.anchorMax = Vector2.one;
+        fillRect.offsetMin = new Vector2(2f, 2f);
+        fillRect.offsetMax = new Vector2(-2f, -2f);
+        _hpFillImage = fillGo.GetComponent<Image>();
+        _hpFillImage.color = new Color(0.92f, 0.28f, 0.25f, 1f);
+        _hpFillImage.type = Image.Type.Filled;
+        _hpFillImage.fillMethod = Image.FillMethod.Horizontal;
+        _hpFillImage.fillOrigin = (int)Image.OriginHorizontal.Left;
+        _hpFillImage.fillAmount = 1f;
+        _hpFillImage.raycastTarget = false;
+    }
+
+    private void RefreshOverheadHud()
+    {
+        if (_hudContainer != null)
+            _hudContainer.SetActive(!isDead);
+
+        if (_nameText != null)
+        {
+            _nameText.text = username;
+            if (string.Equals(team, "Blue", System.StringComparison.OrdinalIgnoreCase))
+                _nameText.color = new Color(0.45f, 0.78f, 1f, 1f);
+            else if (string.Equals(team, "Red", System.StringComparison.OrdinalIgnoreCase))
+                _nameText.color = new Color(1f, 0.52f, 0.48f, 1f);
+            else
+                _nameText.color = Color.white;
+        }
+
+        if (_hpFillImage != null)
+        {
+            float ratio = maxHp > 0 ? Mathf.Clamp01((float)currentHp / maxHp) : 0f;
+            _hpFillImage.fillAmount = ratio;
+        }
+    }
+}

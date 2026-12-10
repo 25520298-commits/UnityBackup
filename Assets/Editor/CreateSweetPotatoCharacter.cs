@@ -341,7 +341,7 @@ public static class CreateSweetPotatoCharacter
                 {
                     pistol.name = "FN_Five_Seven";
                     pistol.transform.localPosition = Vector3.zero;
-                    pistol.transform.localRotation = Quaternion.Euler(0f, -90f, 0f);
+                    pistol.transform.localRotation = Quaternion.identity;
                     pistol.transform.localScale = Vector3.one;
 
                     // Verify pistol's longest horizontal axis is along BotFloatingGun's +Z

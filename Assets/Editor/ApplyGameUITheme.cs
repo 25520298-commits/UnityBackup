@@ -110,6 +110,11 @@ public static class ApplyGameUITheme
     {
         if (!SaveModifiedScenesPrompt()) return;
 
+        RebuildMainMenuSceneWithoutPrompt();
+    }
+
+    internal static void RebuildMainMenuSceneWithoutPrompt()
+    {
         ThemeResources theme = PrepareThemeAssets();
         ApplyToMainMenuScene(theme);
         VerifySceneInternal(MainMenuScenePath, isLoginScene: false);
@@ -539,28 +544,40 @@ public static class ApplyGameUITheme
         GameObject container = CreateFormGroup(canvasRect, "MenuContainer", active: true);
         RectTransform containerRect = container.GetComponent<RectTransform>();
 
-        CreateStepper(containerRect, theme, activeIndex: 1, yOffset: 360f);
-        CreateHeading(containerRect, "TitleText", "MAIN MENU", theme.fontBold, 42f, 10f, yOffset: 245f);
+        CreateStepper(containerRect, theme, activeIndex: 1, yOffset: 375f);
+        CreateHeading(containerRect, "TitleText", "MAIN MENU", theme.fontBold, 42f, 10f, yOffset: 265f);
 
         // Frosted Player Badge
-        TextMeshProUGUI playerNameText = CreatePlayerBadge(containerRect, theme, yOffset: 150f);
+        TextMeshProUGUI playerNameText = CreatePlayerBadge(containerRect, theme, yOffset: 175f);
 
         // Action Buttons (with persistent OnClick listeners to MainMenuUI)
-        Button playBtn = CreateMenuActionButton(
-            containerRect, "TestSceneButton", "PLAY", theme.iconPlay, theme.pillOutline,
-            480f, 82f, theme, yOffset: 10f,
+        Button playMatchBtn = CreateMenuActionButton(
+            containerRect, "PlayMatchButton", "PLAY MATCH", theme.iconPlay, theme.pillOutline,
+            480f, 72f, theme, yOffset: 78f,
             ColOutlineIdle, ColOutlineHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
-        UnityEventTools.AddVoidPersistentListener(playBtn.onClick, new UnityAction(mainMenuUI.OnPlayGameClicked));
+        UnityEventTools.AddVoidPersistentListener(playMatchBtn.onClick, new UnityAction(mainMenuUI.OnPlayMatchClicked));
+
+        Button trainingBtn = CreateMenuActionButton(
+            containerRect, "TestSceneButton", "TRAINING GROUND", theme.iconPlay, theme.pillSolidSoft,
+            480f, 66f, theme, yOffset: -4f,
+            ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
+        UnityEventTools.AddVoidPersistentListener(trainingBtn.onClick, new UnityAction(mainMenuUI.OnPlayGameClicked));
+
+        Button leaderboardBtn = CreateMenuActionButton(
+            containerRect, "LeaderboardButton", "LEADERBOARD", theme.iconUser, theme.pillSolidSoft,
+            480f, 66f, theme, yOffset: -82f,
+            ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
+        UnityEventTools.AddVoidPersistentListener(leaderboardBtn.onClick, new UnityAction(mainMenuUI.OnLeaderboardClicked));
 
         Button logoutBtn = CreateMenuActionButton(
             containerRect, "LogOutButton", "LOG OUT", theme.iconLogout, theme.pillSolidSoft,
-            480f, 74f, theme, yOffset: -94f,
+            480f, 62f, theme, yOffset: -158f,
             ColSecondaryIdle, ColSecondaryHover, ColOutlinePressed, ColTextPrimary, ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(logoutBtn.onClick, new UnityAction(mainMenuUI.OnLogoutClicked));
 
         Button exitBtn = CreateMenuActionButton(
             containerRect, "ExitButton", "EXIT", theme.iconExit, theme.pillSolidSoft,
-            480f, 68f, theme, yOffset: -192f,
+            480f, 58f, theme, yOffset: -230f,
             new Color(1f, 1f, 1f, 0.72f), ColExitHover, new Color(0.85f, 0.34f, 0.34f, 1f),
             new Color(1f, 1f, 1f, 0.85f), ColTextPrimary);
         UnityEventTools.AddVoidPersistentListener(exitBtn.onClick, new UnityAction(mainMenuUI.OnExitClicked));
@@ -583,15 +600,454 @@ public static class ApplyGameUITheme
         captionTmp.text = "ISOMETRIC ARENA";
         captionTmp.raycastTarget = false;
 
+        // Matchmaking Overlay (hidden by default, bound in MainMenuUI.Start)
+        CreateMatchmakingOverlay(canvasRect, theme,
+            out GameObject matchmakingPanel,
+            out TextMeshProUGUI mmStatusText,
+            out TextMeshProUGUI mmTimerText,
+            out TextMeshProUGUI mmPlayersText,
+            out Button cancelMmBtn,
+            out Button soloTestBtn);
+
+        // Leaderboard Overlay (hidden by default, bound in LeaderboardPanelController.Awake)
+        CreateLeaderboardOverlay(canvasRect, theme, out LeaderboardPanelController leaderboardCtrl);
+
         // Wire SerializedObject on MainMenuUI
         var so = new SerializedObject(mainMenuUI);
         so.FindProperty("usernameText").objectReferenceValue = playerNameText;
+        so.FindProperty("matchmakingPanel").objectReferenceValue = matchmakingPanel;
+        so.FindProperty("matchmakingStatusText").objectReferenceValue = mmStatusText;
+        so.FindProperty("matchmakingTimerText").objectReferenceValue = mmTimerText;
+        so.FindProperty("matchmakingPlayersText").objectReferenceValue = mmPlayersText;
+        so.FindProperty("cancelMatchmakingButton").objectReferenceValue = cancelMmBtn;
+        so.FindProperty("soloTestButton").objectReferenceValue = soloTestBtn;
+        so.FindProperty("leaderboardPanelController").objectReferenceValue = leaderboardCtrl;
         so.ApplyModifiedPropertiesWithoutUndo();
 
         EditorUtility.SetDirty(mainMenuUI);
         EditorSceneManager.MarkSceneDirty(scene);
         EditorSceneManager.SaveScene(scene);
-        Debug.Log("[ApplyGameUITheme] Applied Warm Sunset Minimalist Glass theme to MainMenuUI.unity.");
+        Debug.Log("[ApplyGameUITheme] Applied Warm Sunset Minimalist Glass theme (with MatchmakingPanel + LeaderboardPanel) to MainMenuUI.unity.");
+    }
+
+    private static void CreateMatchmakingOverlay(
+        RectTransform parent,
+        ThemeResources theme,
+        out GameObject panelGo,
+        out TextMeshProUGUI statusText,
+        out TextMeshProUGUI timerText,
+        out TextMeshProUGUI playersText,
+        out Button cancelButton,
+        out Button soloTestButton)
+    {
+        panelGo = new GameObject("MatchmakingPanel", typeof(RectTransform), typeof(Canvas), typeof(GraphicRaycaster), typeof(CanvasGroup));
+        panelGo.transform.SetParent(parent, false);
+
+        var panelRect = panelGo.GetComponent<RectTransform>();
+        panelRect.anchorMin = Vector2.zero;
+        panelRect.anchorMax = Vector2.one;
+        panelRect.offsetMin = Vector2.zero;
+        panelRect.offsetMax = Vector2.zero;
+
+        var canvas = panelGo.GetComponent<Canvas>();
+        canvas.overrideSorting = true;
+        canvas.sortingOrder = 5;
+
+        var cg = panelGo.GetComponent<CanvasGroup>();
+        cg.alpha = 1f;
+        cg.interactable = true;
+        cg.blocksRaycasts = true;
+
+        // Dim Backdrop (#120B07 @ 78%)
+        var backdropGo = new GameObject("Backdrop", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        backdropGo.transform.SetParent(panelRect, false);
+        var backdropRect = backdropGo.GetComponent<RectTransform>();
+        backdropRect.anchorMin = Vector2.zero;
+        backdropRect.anchorMax = Vector2.one;
+        backdropRect.offsetMin = Vector2.zero;
+        backdropRect.offsetMax = Vector2.zero;
+        var backdropImg = backdropGo.GetComponent<Image>();
+        backdropImg.color = ColBackdropDim;
+        backdropImg.raycastTarget = true;
+
+        // Centered Glass Card (600x440)
+        var cardGo = new GameObject("MatchmakingCard", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        cardGo.transform.SetParent(panelRect, false);
+        var cardRect = cardGo.GetComponent<RectTransform>();
+        cardRect.anchorMin = new Vector2(0.5f, 0.5f);
+        cardRect.anchorMax = new Vector2(0.5f, 0.5f);
+        cardRect.pivot = new Vector2(0.5f, 0.5f);
+        cardRect.anchoredPosition = Vector2.zero;
+        cardRect.sizeDelta = new Vector2(600f, 440f);
+
+        var cardImg = cardGo.GetComponent<Image>();
+        cardImg.sprite = theme.cardModalGlass;
+        cardImg.type = Image.Type.Sliced;
+        cardImg.pixelsPerUnitMultiplier = 1.5f;
+        cardImg.color = Color.white;
+
+        // Top Coral Accent Line
+        var accentGo = new GameObject("TopAccent", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        accentGo.transform.SetParent(cardRect, false);
+        var accentRect = accentGo.GetComponent<RectTransform>();
+        accentRect.anchorMin = new Vector2(0.5f, 1f);
+        accentRect.anchorMax = new Vector2(0.5f, 1f);
+        accentRect.pivot = new Vector2(0.5f, 0.5f);
+        accentRect.anchoredPosition = new Vector2(0f, -32f);
+        accentRect.sizeDelta = new Vector2(64f, 4f);
+        var accentImg = accentGo.GetComponent<Image>();
+        accentImg.color = ColCoralSoft;
+        accentImg.raycastTarget = false;
+
+        // Title ("MATCHMAKING")
+        CreateHeading(cardRect, "MatchmakingTitleText", "MATCHMAKING", theme.fontBold, 34f, 8f, yOffset: 152f);
+
+        // Status ("Searching for players...")
+        statusText = CreateMatchmakingLabel(cardRect, "MatchmakingStatusText", "Searching for players...",
+            theme.fontMedium, 20f, ColStatusWarm, yOffset: 94f, size: new Vector2(520f, 36f));
+
+        // Elapsed Timer ("00:00")
+        timerText = CreateMatchmakingLabel(cardRect, "MatchmakingTimerText", "00:00",
+            theme.fontBold, 44f, ColCoralAccent, yOffset: 30f, size: new Vector2(360f, 60f));
+
+        // Players Pill Badge ("1 / 2 Players")
+        var pillGo = new GameObject("PlayersPill", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        pillGo.transform.SetParent(cardRect, false);
+        var pillRect = pillGo.GetComponent<RectTransform>();
+        pillRect.anchorMin = new Vector2(0.5f, 0.5f);
+        pillRect.anchorMax = new Vector2(0.5f, 0.5f);
+        pillRect.pivot = new Vector2(0.5f, 0.5f);
+        pillRect.anchoredPosition = new Vector2(0f, -36f);
+        pillRect.sizeDelta = new Vector2(280f, 48f);
+        var pillImg = pillGo.GetComponent<Image>();
+        pillImg.sprite = theme.pillFrosted;
+        pillImg.type = Image.Type.Sliced;
+        pillImg.pixelsPerUnitMultiplier = 128f / 48f;
+        pillImg.color = new Color(1f, 1f, 1f, 0.85f);
+        pillImg.raycastTarget = false;
+
+        playersText = CreateMatchmakingLabel(pillRect, "MatchmakingPlayersText", "0 / 2 Players",
+            theme.fontBold, 20f, ColTextPrimary, yOffset: 0f, size: new Vector2(260f, 40f));
+
+        // Cancel Button (bound at runtime by MainMenuUI.Start)
+        cancelButton = CreateOutlineButton(cardRect, "CancelMatchmakingButton", "CANCEL", 260f, 64f, theme, yOffset: -116f);
+
+        // Subtle Solo Test link for single-PC dev verification (bound at runtime by MainMenuUI.Start)
+        soloTestButton = CreateLinkButton(cardRect, "SoloTestButton", "Solo Test (1P)", 220f, 38f, theme, yOffset: -178f);
+
+        panelGo.SetActive(false);
+    }
+
+    private static void CreateLeaderboardOverlay(
+        RectTransform parent,
+        ThemeResources theme,
+        out LeaderboardPanelController controller)
+    {
+        var panelGo = new GameObject("LeaderboardPanel", typeof(RectTransform), typeof(Canvas), typeof(GraphicRaycaster), typeof(CanvasGroup), typeof(LeaderboardPanelController));
+        panelGo.transform.SetParent(parent, false);
+
+        var panelRect = panelGo.GetComponent<RectTransform>();
+        panelRect.anchorMin = Vector2.zero;
+        panelRect.anchorMax = Vector2.one;
+        panelRect.offsetMin = Vector2.zero;
+        panelRect.offsetMax = Vector2.zero;
+
+        var canvas = panelGo.GetComponent<Canvas>();
+        canvas.overrideSorting = true;
+        canvas.sortingOrder = 6;
+
+        var cg = panelGo.GetComponent<CanvasGroup>();
+        cg.alpha = 1f;
+        cg.interactable = true;
+        cg.blocksRaycasts = true;
+
+        // Dim Backdrop (#120B07 @ 78%)
+        var backdropGo = new GameObject("Backdrop", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        backdropGo.transform.SetParent(panelRect, false);
+        var backdropRect = backdropGo.GetComponent<RectTransform>();
+        backdropRect.anchorMin = Vector2.zero;
+        backdropRect.anchorMax = Vector2.one;
+        backdropRect.offsetMin = Vector2.zero;
+        backdropRect.offsetMax = Vector2.zero;
+        var backdropImg = backdropGo.GetComponent<Image>();
+        backdropImg.color = ColBackdropDim;
+        backdropImg.raycastTarget = true;
+
+        // Glass Modal Card (860x640)
+        var cardGo = new GameObject("LeaderboardCard", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        cardGo.transform.SetParent(panelRect, false);
+        var cardRect = cardGo.GetComponent<RectTransform>();
+        cardRect.anchorMin = new Vector2(0.5f, 0.5f);
+        cardRect.anchorMax = new Vector2(0.5f, 0.5f);
+        cardRect.pivot = new Vector2(0.5f, 0.5f);
+        cardRect.anchoredPosition = Vector2.zero;
+        cardRect.sizeDelta = new Vector2(860f, 640f);
+
+        var cardImg = cardGo.GetComponent<Image>();
+        cardImg.sprite = theme.cardModalGlass;
+        cardImg.type = Image.Type.Sliced;
+        cardImg.pixelsPerUnitMultiplier = 1.5f;
+        cardImg.color = Color.white;
+
+        // Top Coral Accent Line
+        var accentGo = new GameObject("TopAccent", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        accentGo.transform.SetParent(cardRect, false);
+        var accentRect = accentGo.GetComponent<RectTransform>();
+        accentRect.anchorMin = new Vector2(0.5f, 1f);
+        accentRect.anchorMax = new Vector2(0.5f, 1f);
+        accentRect.pivot = new Vector2(0.5f, 0.5f);
+        accentRect.anchoredPosition = new Vector2(0f, -28f);
+        accentRect.sizeDelta = new Vector2(72f, 4f);
+        var accentImg = accentGo.GetComponent<Image>();
+        accentImg.color = ColCoralSoft;
+        accentImg.raycastTarget = false;
+
+        // Heading & Season Subtitle
+        CreateHeading(cardRect, "LeaderboardTitleText", "LEADERBOARD", theme.fontBold, 34f, 8f, yOffset: 258f);
+        TextMeshProUGUI subtitleTmp = CreateMatchmakingLabel(cardRect, "SeasonSubtitleText", "SEASON 1 • DEATHMATCH • TOP 20",
+            theme.fontMedium, 17f, ColStatusWarm, yOffset: 214f, size: new Vector2(720f, 30f));
+        subtitleTmp.overflowMode = TextOverflowModes.Truncate;
+
+        // Mode Tabs (DEATHMATCH / TDM) + Refresh / Close Buttons
+        // Tabs keep targetGraphic null on hover effect so LeaderboardPanelController owns active/inactive tab colors.
+        Button dmTabBtn = CreatePillTabButton(cardRect, "DeathmatchTabButton", "DEATHMATCH", theme, new Vector2(-285f, 162f), new Vector2(180f, 42f), false, true, out Image dmTabBg);
+        Button tdmTabBtn = CreatePillTabButton(cardRect, "TdmTabButton", "TDM", theme, new Vector2(-115f, 162f), new Vector2(130f, 42f), false, true, out Image tdmTabBg);
+        Button refreshBtn = CreatePillTabButton(cardRect, "RefreshButton", "REFRESH", theme, new Vector2(165f, 162f), new Vector2(136f, 42f), false, false, out _);
+        Button closeBtn = CreatePillTabButton(cardRect, "CloseButton", "CLOSE", theme, new Vector2(310f, 162f), new Vector2(126f, 42f), true, false, out _);
+
+        // Column Headers (# | PLAYER | MMR | W / L)
+        var headerGo = new GameObject("HeaderRow", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        headerGo.transform.SetParent(cardRect, false);
+        var headerRect = headerGo.GetComponent<RectTransform>();
+        headerRect.anchorMin = new Vector2(0.5f, 0.5f);
+        headerRect.anchorMax = new Vector2(0.5f, 0.5f);
+        headerRect.pivot = new Vector2(0.5f, 0.5f);
+        headerRect.anchoredPosition = new Vector2(0f, 112f);
+        headerRect.sizeDelta = new Vector2(780f, 34f);
+        var headerImg = headerGo.GetComponent<Image>();
+        headerImg.color = new Color(1f, 1f, 1f, 0.08f);
+        headerImg.raycastTarget = false;
+
+        CreateLeaderboardCell(headerRect, "RankHeader", "#", 12f, 80f, theme.fontBold, 15f, ColTextMuted, TextAlignmentOptions.Center);
+        CreateLeaderboardCell(headerRect, "PlayerHeader", "PLAYER", 104f, 380f, theme.fontBold, 15f, ColTextMuted, TextAlignmentOptions.MidlineLeft);
+        CreateLeaderboardCell(headerRect, "MmrHeader", "MMR", 496f, 120f, theme.fontBold, 15f, ColTextMuted, TextAlignmentOptions.Center);
+        CreateLeaderboardCell(headerRect, "RecordHeader", "W / L", 628f, 136f, theme.fontBold, 15f, ColTextMuted, TextAlignmentOptions.Center);
+
+        // ScrollRect Body
+        var scrollGo = new GameObject("LeaderboardScroll", typeof(RectTransform), typeof(ScrollRect), typeof(Image));
+        scrollGo.transform.SetParent(cardRect, false);
+        var scrollRectTf = scrollGo.GetComponent<RectTransform>();
+        scrollRectTf.anchorMin = new Vector2(0.5f, 0.5f);
+        scrollRectTf.anchorMax = new Vector2(0.5f, 0.5f);
+        scrollRectTf.pivot = new Vector2(0.5f, 0.5f);
+        scrollRectTf.anchoredPosition = new Vector2(0f, -96f);
+        scrollRectTf.sizeDelta = new Vector2(780f, 368f);
+
+        var scrollBg = scrollGo.GetComponent<Image>();
+        scrollBg.color = new Color(0.05f, 0.03f, 0.02f, 0.30f);
+
+        var viewportGo = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
+        viewportGo.transform.SetParent(scrollRectTf, false);
+        var viewportRect = viewportGo.GetComponent<RectTransform>();
+        viewportRect.anchorMin = Vector2.zero;
+        viewportRect.anchorMax = Vector2.one;
+        viewportRect.offsetMin = new Vector2(4f, 4f);
+        viewportRect.offsetMax = new Vector2(-4f, -4f);
+
+        var contentGo = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+        contentGo.transform.SetParent(viewportRect, false);
+        var contentRect = contentGo.GetComponent<RectTransform>();
+        contentRect.anchorMin = new Vector2(0f, 1f);
+        contentRect.anchorMax = new Vector2(1f, 1f);
+        contentRect.pivot = new Vector2(0.5f, 1f);
+        contentRect.anchoredPosition = Vector2.zero;
+        contentRect.sizeDelta = new Vector2(0f, 0f);
+
+        var vlg = contentGo.GetComponent<VerticalLayoutGroup>();
+        vlg.spacing = 6f;
+        vlg.padding = new RectOffset(4, 4, 4, 4);
+        vlg.childAlignment = TextAnchor.UpperCenter;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = false;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        var csf = contentGo.GetComponent<ContentSizeFitter>();
+        csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        var scrollRect = scrollGo.GetComponent<ScrollRect>();
+        scrollRect.content = contentRect;
+        scrollRect.viewport = viewportRect;
+        scrollRect.horizontal = false;
+        scrollRect.vertical = true;
+        scrollRect.movementType = ScrollRect.MovementType.Clamped;
+        scrollRect.scrollSensitivity = 28f;
+
+        // Inactive RowTemplate
+        var rowGo = new GameObject("RowTemplate", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(LayoutElement));
+        rowGo.transform.SetParent(contentRect, false);
+        var rowRect = rowGo.GetComponent<RectTransform>();
+        rowRect.sizeDelta = new Vector2(0f, 44f);
+        var rowLe = rowGo.GetComponent<LayoutElement>();
+        rowLe.preferredHeight = 44f;
+        rowLe.minHeight = 44f;
+        var rowBg = rowGo.GetComponent<Image>();
+        rowBg.color = new Color(1f, 1f, 1f, 0.06f);
+        rowBg.raycastTarget = false;
+
+        CreateLeaderboardCell(rowRect, "RankText", "#1", 12f, 80f, theme.fontBold, 17f, ColTextPrimary, TextAlignmentOptions.Center);
+        CreateLeaderboardCell(rowRect, "PlayerText", "Player", 104f, 380f, theme.fontMedium, 17f, ColTextPrimary, TextAlignmentOptions.MidlineLeft);
+        CreateLeaderboardCell(rowRect, "MmrText", "1000", 496f, 120f, theme.fontBold, 17f, ColTextPrimary, TextAlignmentOptions.Center);
+        CreateLeaderboardCell(rowRect, "RecordText", "0 / 0", 628f, 136f, theme.fontMedium, 17f, ColTextPrimary, TextAlignmentOptions.Center);
+        rowGo.SetActive(false);
+
+        // Centered Status Text inside Scroll Viewport
+        var statusTmp = CreateMatchmakingLabel(viewportRect, "StatusText", "Loading...",
+            theme.fontMedium, 19f, ColStatusWarm, yOffset: 0f, size: new Vector2(720f, 44f));
+        statusTmp.overflowMode = TextOverflowModes.Truncate;
+
+        controller = panelGo.GetComponent<LeaderboardPanelController>();
+        var lbSo = new SerializedObject(controller);
+        lbSo.FindProperty("panelRoot").objectReferenceValue = panelGo;
+        lbSo.FindProperty("seasonSubtitleText").objectReferenceValue = subtitleTmp;
+        lbSo.FindProperty("statusText").objectReferenceValue = statusTmp;
+        lbSo.FindProperty("deathmatchTabButton").objectReferenceValue = dmTabBtn;
+        lbSo.FindProperty("tdmTabButton").objectReferenceValue = tdmTabBtn;
+        lbSo.FindProperty("deathmatchTabBg").objectReferenceValue = dmTabBg;
+        lbSo.FindProperty("tdmTabBg").objectReferenceValue = tdmTabBg;
+        lbSo.FindProperty("refreshButton").objectReferenceValue = refreshBtn;
+        lbSo.FindProperty("closeButton").objectReferenceValue = closeBtn;
+        lbSo.FindProperty("rowsContainer").objectReferenceValue = contentRect;
+        lbSo.FindProperty("scrollRect").objectReferenceValue = scrollRect;
+        lbSo.FindProperty("rowTemplate").objectReferenceValue = rowGo;
+        lbSo.ApplyModifiedPropertiesWithoutUndo();
+
+        panelGo.SetActive(false);
+    }
+
+    private static Button CreatePillTabButton(
+        RectTransform parent,
+        string name,
+        string labelText,
+        ThemeResources theme,
+        Vector2 anchoredPos,
+        Vector2 size,
+        bool useOutlineStyle,
+        bool keepCustomBgColor,
+        out Image bgImg)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button), typeof(UIButtonHoverEffect));
+        go.transform.SetParent(parent, false);
+
+        var rect = go.GetComponent<RectTransform>();
+        rect.anchorMin = new Vector2(0.5f, 0.5f);
+        rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = anchoredPos;
+        rect.sizeDelta = size;
+
+        bgImg = go.GetComponent<Image>();
+        bgImg.sprite = useOutlineStyle ? theme.pillOutline : theme.pillSolidSoft;
+        bgImg.type = Image.Type.Sliced;
+        bgImg.pixelsPerUnitMultiplier = 128f / size.y;
+        bgImg.color = useOutlineStyle ? ColOutlineIdle : ColSecondaryIdle;
+
+        var btn = go.GetComponent<Button>();
+        btn.transition = Selectable.Transition.None;
+        btn.targetGraphic = bgImg;
+
+        var lblGo = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        lblGo.transform.SetParent(rect, false);
+        var lblRect = lblGo.GetComponent<RectTransform>();
+        lblRect.anchorMin = Vector2.zero;
+        lblRect.anchorMax = Vector2.one;
+        lblRect.offsetMin = Vector2.zero;
+        lblRect.offsetMax = Vector2.zero;
+
+        var tmp = lblGo.GetComponent<TextMeshProUGUI>();
+        tmp.font = theme.fontBold;
+        tmp.fontSize = 15f;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.characterSpacing = 1.5f;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.overflowMode = TextOverflowModes.Truncate;
+        tmp.color = ColTextPrimary;
+        tmp.text = labelText;
+        tmp.raycastTarget = false;
+
+        Color idleBg = useOutlineStyle ? ColOutlineIdle : ColSecondaryIdle;
+        Color hoverBg = useOutlineStyle ? ColOutlineHover : ColSecondaryHover;
+        ConfigureHoverEffect(go.GetComponent<UIButtonHoverEffect>(),
+            keepCustomBgColor ? null : bgImg,
+            tmp,
+            idleBg, hoverBg, ColOutlinePressed, ColButtonDisabled,
+            ColTextPrimary, ColTextPrimary, new Color(1f, 1f, 1f, 0.45f));
+
+        return btn;
+    }
+
+    private static TextMeshProUGUI CreateLeaderboardCell(
+        RectTransform parent,
+        string name,
+        string text,
+        float xPos,
+        float width,
+        TMP_FontAsset font,
+        float fontSize,
+        Color color,
+        TextAlignmentOptions align)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        go.transform.SetParent(parent, false);
+        var rect = go.GetComponent<RectTransform>();
+        rect.anchorMin = new Vector2(0f, 0f);
+        rect.anchorMax = new Vector2(0f, 1f);
+        rect.pivot = new Vector2(0f, 0.5f);
+        rect.anchoredPosition = new Vector2(xPos, 0f);
+        rect.sizeDelta = new Vector2(width, 0f);
+
+        var tmp = go.GetComponent<TextMeshProUGUI>();
+        tmp.font = font;
+        tmp.fontSize = fontSize;
+        tmp.alignment = align;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.overflowMode = TextOverflowModes.Truncate;
+        tmp.color = color;
+        tmp.text = text;
+        tmp.raycastTarget = false;
+        return tmp;
+    }
+
+    private static TextMeshProUGUI CreateMatchmakingLabel(
+        RectTransform parent,
+        string name,
+        string defaultText,
+        TMP_FontAsset font,
+        float fontSize,
+        Color color,
+        float yOffset,
+        Vector2 size)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        go.transform.SetParent(parent, false);
+        var rect = go.GetComponent<RectTransform>();
+        rect.anchorMin = new Vector2(0.5f, 0.5f);
+        rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = new Vector2(0f, yOffset);
+        rect.sizeDelta = size;
+
+        var tmp = go.GetComponent<TextMeshProUGUI>();
+        tmp.font = font;
+        tmp.fontSize = fontSize;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.color = color;
+        tmp.text = defaultText;
+        tmp.raycastTarget = false;
+        return tmp;
     }
 
     // ==================== UI FACTORY HELPERS ====================
@@ -1254,7 +1710,7 @@ public static class ApplyGameUITheme
         nameTmp.fontSize = 20f;
         nameTmp.alignment = TextAlignmentOptions.Center;
         nameTmp.textWrappingMode = TextWrappingModes.NoWrap;
-        nameTmp.overflowMode = TextOverflowModes.Ellipsis;
+        nameTmp.overflowMode = TextOverflowModes.Truncate;
         nameTmp.color = ColTextPrimary;
         nameTmp.text = "Player";
         nameTmp.raycastTarget = false;
@@ -1438,9 +1894,19 @@ public static class ApplyGameUITheme
         {
             var menuUI = Object.FindFirstObjectByType<MainMenuUI>(FindObjectsInactive.Include);
             if (menuUI == null) { Debug.LogError("[Audit:MainMenuUI] Missing MainMenuUI component!"); issues++; }
-            else if (menuUI.usernameText == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.usernameText"); issues++; }
+            else
+            {
+                if (menuUI.usernameText == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.usernameText"); issues++; }
+                if (menuUI.matchmakingPanel == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.matchmakingPanel"); issues++; }
+                if (menuUI.matchmakingStatusText == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.matchmakingStatusText"); issues++; }
+                if (menuUI.matchmakingTimerText == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.matchmakingTimerText"); issues++; }
+                if (menuUI.matchmakingPlayersText == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.matchmakingPlayersText"); issues++; }
+                if (menuUI.cancelMatchmakingButton == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.cancelMatchmakingButton"); issues++; }
+                if (menuUI.soloTestButton == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.soloTestButton"); issues++; }
+                if (menuUI.leaderboardPanelController == null) { Debug.LogError("[Audit:MainMenuUI] Null field: MainMenuUI.leaderboardPanelController"); issues++; }
+            }
 
-            string[] menuButtons = { "TestSceneButton", "LogOutButton", "ExitButton" };
+            string[] menuButtons = { "PlayMatchButton", "TestSceneButton", "LeaderboardButton", "LogOutButton", "ExitButton" };
             foreach (string bn in menuButtons)
             {
                 Button found = null;

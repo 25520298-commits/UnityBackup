@@ -356,10 +356,22 @@ public class SettingsMenuController : MonoBehaviour
             videoFeedbackText.text = "Đã khôi phục cài đặt mặc định.";
     }
 
-    private void OnReturnToMainMenuClicked()
+    private async void OnReturnToMainMenuClicked()
     {
         if (GameSettingsManager.Instance != null)
             _ = GameSettingsManager.Instance.TrySyncSettingsToNakamaAsync();
+
+        if (NakamaManager.Instance != null && NakamaManager.Instance.IsInMatch)
+        {
+            try
+            {
+                await NakamaManager.Instance.LeaveMatchAsync();
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"[SettingsMenuController] Lỗi LeaveMatchAsync: {ex.Message}");
+            }
+        }
 
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;

@@ -276,8 +276,20 @@ public class TrainingManager : MonoBehaviour
         gameManager.CloseMenuFromScript();
     }
 
-    private void ExitToMainMenu()
+    private async void ExitToMainMenu()
     {
+        if (NakamaManager.Instance != null && NakamaManager.Instance.IsInMatch)
+        {
+            try
+            {
+                await NakamaManager.Instance.LeaveMatchAsync();
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"[TrainingManager] Lỗi LeaveMatchAsync: {ex.Message}");
+            }
+        }
+
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;
         SceneManager.LoadScene(mainMenuSceneName);

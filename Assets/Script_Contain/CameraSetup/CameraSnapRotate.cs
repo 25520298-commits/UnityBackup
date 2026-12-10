@@ -34,10 +34,15 @@ public class CameraSnapRotate : MonoBehaviour
     {
         if (panTilt == null) return;
 
-        bool menuOpen = BuyMenuController.IsBuyMenuOpen || (gameManager != null && gameManager.isMenuOpen);
+        bool menuOpen = BuyMenuController.IsBuyMenuOpen || (gameManager != null && gameManager.IsGameplayPaused);
+        if (menuOpen)
+        {
+            isSnapping = false;
+            return;
+        }
 
         // Nếu bấm E khi không mở UI, đồng bộ từ trục hiện tại rồi snap thêm góc
-        if (!menuOpen && Input.GetKeyDown(KeyCode.E))
+        if (Input.GetKeyDown(KeyCode.E))
         {
             currentPanValue = panTilt.PanAxis.Value;
             targetPanValue = currentPanValue + snapAngle;

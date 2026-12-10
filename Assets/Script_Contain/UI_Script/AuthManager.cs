@@ -19,7 +19,7 @@ public class AuthManager : MonoBehaviour
     public string PlayerDisplayName { get; private set; }
 
     [Header("Backend Settings")]
-    [Tooltip("Địa chỉ IP/URL của Backend (VD: http://localhost:5259/api/Auth hoặc https://fpsgamebackend.duckdns.org/api/Auth)")]
+    [Tooltip("Backend IP/URL (e.g., http://localhost:5259/api/Auth or https://fpsgamebackend.duckdns.org/api/Auth)")]
     public string backendUrl = "http://localhost:5259/api/Auth";
 
     void Awake()
@@ -55,19 +55,19 @@ public class AuthManager : MonoBehaviour
             {
                 if (req.responseCode == 429)
                 {
-                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    onError?.Invoke("Too many requests. Please try again in 1 minute!");
                     yield break;
                 }
 
                 var errObj = TryParseServerMessage(responseText);
-                onError?.Invoke(!string.IsNullOrEmpty(errObj?.message) ? errObj.message : "Sai tài khoản hoặc mật khẩu!");
+                onError?.Invoke(!string.IsNullOrEmpty(errObj?.message) ? errObj.message : "Invalid email or password!");
                 yield break;
             }
 
             var response = JsonUtility.FromJson<LoginResponseDTO>(responseText);
             if (response == null || string.IsNullOrEmpty(response.token))
             {
-                onError?.Invoke("Phản hồi đăng nhập từ server không hợp lệ!");
+                onError?.Invoke("Invalid login response from the server!");
                 yield break;
             }
 
@@ -117,18 +117,18 @@ public class AuthManager : MonoBehaviour
 
             if (req.result == UnityWebRequest.Result.Success)
             {
-                onSuccess?.Invoke(parsed?.message ?? "Tạo tài khoản thành công!");
+                onSuccess?.Invoke(parsed?.message ?? "Account created successfully!");
             }
             else
             {
                 if (req.responseCode == 429)
                 {
-                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    onError?.Invoke("Too many requests. Please try again in 1 minute!");
                     yield break;
                 }
 
                 string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
-                onError?.Invoke("Lỗi: " + serverMsg);
+                onError?.Invoke("Error: " + serverMsg);
             }
         }
     }
@@ -159,20 +159,20 @@ public class AuthManager : MonoBehaviour
             if (req.result == UnityWebRequest.Result.Success)
             {
                 if (!string.IsNullOrEmpty(parsed?.devToken))
-                    Debug.Log($"<color=yellow>[DEV] Mã khôi phục của bạn là: {parsed.devToken}</color>");
+                    Debug.Log($"<color=yellow>[DEV] Your recovery code is: {parsed.devToken}</color>");
 
-                onSuccess?.Invoke(parsed?.message ?? "Mã khôi phục đã được gửi vào email!");
+                onSuccess?.Invoke(parsed?.message ?? "Recovery code has been sent to your email!");
             }
             else
             {
                 if (req.responseCode == 429)
                 {
-                    onError?.Invoke("Bạn gửi yêu cầu quá nhanh, vui lòng đợi 1 phút!");
+                    onError?.Invoke("You are sending requests too quickly. Please wait 1 minute!");
                     yield break;
                 }
 
                 string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
-                onError?.Invoke("Lỗi: " + serverMsg);
+                onError?.Invoke("Error: " + serverMsg);
             }
         }
     }
@@ -182,7 +182,7 @@ public class AuthManager : MonoBehaviour
     {
         if (string.IsNullOrWhiteSpace(token))
         {
-            onError?.Invoke("Mã xác nhận không được để trống!");
+            onError?.Invoke("Verification code cannot be empty!");
             return;
         }
         StartCoroutine(ResetPasswordRoutine(email, token, newPassword, onSuccess, onError));
@@ -212,18 +212,18 @@ public class AuthManager : MonoBehaviour
 
             if (req.result == UnityWebRequest.Result.Success)
             {
-                onSuccess?.Invoke(parsed?.message ?? "Đặt lại mật khẩu thành công!");
+                onSuccess?.Invoke(parsed?.message ?? "Password reset successfully!");
             }
             else
             {
                 if (req.responseCode == 429)
                 {
-                    onError?.Invoke("Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút!");
+                    onError?.Invoke("Too many requests. Please try again in 1 minute!");
                     yield break;
                 }
 
                 string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
-                onError?.Invoke("Lỗi: " + serverMsg);
+                onError?.Invoke("Error: " + serverMsg);
             }
         }
     }
@@ -233,7 +233,7 @@ public class AuthManager : MonoBehaviour
     {
         if (string.IsNullOrEmpty(JwtToken))
         {
-            onError?.Invoke("Bạn chưa đăng nhập!");
+            onError?.Invoke("You are not logged in!");
             return;
         }
         StartCoroutine(ChangePasswordRoutine(oldPassword, newPassword, onSuccess, onError));
@@ -259,12 +259,12 @@ public class AuthManager : MonoBehaviour
 
             if (req.result == UnityWebRequest.Result.Success)
             {
-                onSuccess?.Invoke(parsed?.message ?? "Đổi mật khẩu thành công!");
+                onSuccess?.Invoke(parsed?.message ?? "Password changed successfully!");
             }
             else
             {
                 string serverMsg = !string.IsNullOrEmpty(parsed?.message) ? parsed.message : req.error;
-                onError?.Invoke("Lỗi: " + serverMsg);
+                onError?.Invoke("Error: " + serverMsg);
             }
         }
     }
@@ -296,7 +296,7 @@ public class AuthManager : MonoBehaviour
         PlayerPrefs.DeleteKey("PlayFabId");
         PlayerPrefs.Save();
 
-        Debug.Log("<color=green>Đã đăng xuất!</color>");
+        Debug.Log("<color=green>Logged out!</color>");
     }
 
     // ==================== HÀM PHỤ TRỢ PARSE JSON AN TOÀN ====================

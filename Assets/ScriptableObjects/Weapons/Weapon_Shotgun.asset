@@ -34,8 +34,26 @@ MonoBehaviour:
   recoilKickBack: -0.22
   recoilKickUp: -14
   bulletSpeed: 175
-  localPositionOffset: {x: 0.08090454, y: -0.019999988, z: 0.010032296}
-  localRotationOffset: {x: 0, y: -90, z: 0}
-  localScale: {x: 0.011472735, y: 0.011472735, z: 0.011472735}
-  muzzleLocalOffset: {x: 0, y: -0.014405142, z: 0.31999996}
+  localPositionOffset: {x: 0.04000001, y: -0.10090454, z: 0.049032267}
+  localRotationOffset: {x: -90, y: -90, z: 0}
+  localScale: {x: 0.011472737, y: 0.011472737, z: 0.011472737}
+  muzzleLocalOffset: {x: 0.04, y: 0.0007255628, z: 0.35900003}
   autoComputeMuzzleFromBounds: 1
+  fireClip: {fileID: 8300000, guid: d02389a23cfdcc042b02ca73d22497ea, type: 3}
+  reloadClip: {fileID: 8300000, guid: ab782d40ae260bc44b1b6848a5176fa8, type: 3}
+  fireVolume: 0.9
+  reloadVolume: 0.85
+  aimFov: 50
+  aimDistanceMultiplier: 0.74
+  aimVerticalOffsetAdd: 0.32
+  aimSensitivityMultiplier: 0.82
+  aimMoveSpeedMultiplier: 0.7
+  baseSpreadAngle: 2.2
+  aimSpreadMultiplier: 0.78
+  walkSpreadAdd: 0.65
+  sprintSpreadAdd: 1.95
+  airSpreadAdd: 3.2
+  recoilSpreadPerShot: 1.1
+  maxSpreadAngle: 8
+  spreadRecoverySpeed: 7.5
+  sprintSwayMultiplier: 1.05

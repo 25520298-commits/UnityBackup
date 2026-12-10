@@ -97,6 +97,14 @@ public static class ApplyTrainingGroundUI
         VerifyTrainingGroundInternal();
     }
 
+    internal static void BuildAllAndApplyWithoutPrompt()
+    {
+        HudAssets assets = PrepareAssets();
+        GameObject prefab = BuildSettingsMenuPrefabInternal(assets);
+        ApplyToTestPlaceInternal(assets, prefab);
+        VerifyTrainingGroundInternal();
+    }
+
     // ==================== ASSET PREPARATION ====================
 
     private static HudAssets PrepareAssets()
@@ -1006,7 +1014,7 @@ public static class ApplyTrainingGroundUI
         tmp.characterSpacing = charSpacing;
         tmp.alignment = align;
         tmp.textWrappingMode = TextWrappingModes.NoWrap;
-        tmp.overflowMode = TextOverflowModes.Ellipsis;
+        tmp.overflowMode = TextOverflowModes.Truncate;
         tmp.color = color;
         tmp.text = text;
         tmp.raycastTarget = false;

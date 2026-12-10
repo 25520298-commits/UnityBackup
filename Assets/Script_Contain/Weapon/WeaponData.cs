@@ -56,4 +56,28 @@ public class WeaponData : ScriptableObject
     public Vector3 localScale = Vector3.one;
     public Vector3 muzzleLocalOffset = new Vector3(0f, 0.07f, 0.65f);
     public bool autoComputeMuzzleFromBounds = true;
+
+    [Header("Audio")]
+    public AudioClip fireClip;
+    public AudioClip reloadClip;
+    [Range(0f, 1.5f)] public float fireVolume = 0.85f;
+    [Range(0f, 1.5f)] public float reloadVolume = 0.8f;
+
+    [Header("Centered Aim Zoom (ADS)")]
+    public float aimFov = 42f;
+    [Range(0.50f, 0.95f)] public float aimDistanceMultiplier = 0.70f;
+    public float aimVerticalOffsetAdd = 0.35f;
+    [Range(0.20f, 1.0f)] public float aimSensitivityMultiplier = 0.70f;
+    [Range(0.35f, 1.0f)] public float aimMoveSpeedMultiplier = 0.65f;
+
+    [Header("Movement & Sprint Instability")]
+    public float baseSpreadAngle = 0.45f;
+    [Range(0.02f, 1.0f)] public float aimSpreadMultiplier = 0.25f;
+    public float walkSpreadAdd = 0.80f;
+    public float sprintSpreadAdd = 2.80f;
+    public float airSpreadAdd = 4.20f;
+    public float recoilSpreadPerShot = 0.48f;
+    public float maxSpreadAngle = 7.5f;
+    public float spreadRecoverySpeed = 9.0f;
+    [Range(0.2f, 2.5f)] public float sprintSwayMultiplier = 1.0f;
 }
