@@ -23,6 +23,7 @@ public class NakamaManager : MonoBehaviour
     public const long OP_STATE_SYNC = 6;
     public const long OP_PLAYER_READY = 7;
     public const long OP_CHAT = 8;
+    public const long OP_BUY = 9;
 
     [Header("Cấu hình kết nối Nakama")]
     [SerializeField] private string scheme = "http";

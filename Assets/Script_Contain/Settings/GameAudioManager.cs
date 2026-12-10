@@ -1,4 +1,6 @@
 using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 /// <summary>
 /// Singleton quản lý phát toàn bộ Sound Effect (2D & 3D Pool) xuyên suốt mọi Scene,
@@ -71,19 +73,56 @@ public class GameAudioManager : MonoBehaviour
 
         BuildAudioPools();
         BindSettingsManager();
+        SceneManager.sceneLoaded += HandleSceneLoaded;
     }
 
     private void Start()
     {
         BindSettingsManager();
         HandleSettingsChanged();
+        BindAllButtonsInActiveScenes();
     }
 
     private void OnDestroy()
     {
+        SceneManager.sceneLoaded -= HandleSceneLoaded;
         UnbindSettingsManager();
         if (Instance == this)
             Instance = null;
+    }
+
+    private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        BindAllButtonsInActiveScenes();
+    }
+
+    public static void BindAllButtonsInActiveScenes()
+    {
+        Button[] buttons = FindObjectsByType<Button>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            if (buttons[i] == null) continue;
+            UIButtonSoundBinder binder = buttons[i].GetComponent<UIButtonSoundBinder>();
+            if (binder == null)
+                binder = buttons[i].gameObject.AddComponent<UIButtonSoundBinder>();
+            else
+                binder.EnsureBound();
+        }
+    }
+
+    public static void BindButtonsInHierarchy(GameObject root)
+    {
+        if (root == null) return;
+        Button[] buttons = root.GetComponentsInChildren<Button>(true);
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            if (buttons[i] == null) continue;
+            UIButtonSoundBinder binder = buttons[i].GetComponent<UIButtonSoundBinder>();
+            if (binder == null)
+                binder = buttons[i].gameObject.AddComponent<UIButtonSoundBinder>();
+            else
+                binder.EnsureBound();
+        }
     }
 
     private void BuildAudioPools()
@@ -205,9 +244,47 @@ public class GameAudioManager : MonoBehaviour
 
     public void PlayUiClick()
     {
-        AudioClip clip = audioLibrary != null ? audioLibrary.uiClickClip : null;
-        if (clip != null)
-            PlaySfx2D(clip, 0.75f, 0.98f, 1.02f);
+        AudioClip clip = (audioLibrary != null && audioLibrary.uiClickClip != null)
+            ? audioLibrary.uiClickClip
+            : ProceduralAudioFallback.GetUiClick();
+        PlaySfx2D(clip, 0.65f, 0.98f, 1.02f);
+    }
+
+    public void PlayUiHover()
+    {
+        AudioClip clip = (audioLibrary != null && audioLibrary.uiHoverClip != null)
+            ? audioLibrary.uiHoverClip
+            : ProceduralAudioFallback.GetUiHover();
+        PlaySfx2D(clip, 0.30f, 0.98f, 1.02f);
+    }
+
+    public void PlayMatchmakingStart()
+    {
+        AudioClip clip = (audioLibrary != null && audioLibrary.matchmakingStartClip != null)
+            ? audioLibrary.matchmakingStartClip
+            : ProceduralAudioFallback.GetMatchmakingStart();
+        PlaySfx2D(clip, 0.80f, 1.0f, 1.0f);
+    }
+
+    public void PlayMatchmakingCancel()
+    {
+        AudioClip clip = (audioLibrary != null && audioLibrary.matchmakingCancelClip != null)
+            ? audioLibrary.matchmakingCancelClip
+            : ProceduralAudioFallback.GetMatchmakingCancel();
+        PlaySfx2D(clip, 0.72f, 1.0f, 1.0f);
+    }
+
+    public void PlayMatchFound()
+    {
+        AudioClip clip = (audioLibrary != null && audioLibrary.matchFoundClip != null)
+            ? audioLibrary.matchFoundClip
+            : ProceduralAudioFallback.GetMatchFound();
+        PlaySfx2D(clip, 0.90f, 1.0f, 1.0f);
+    }
+
+    public void PlayArmorBreak()
+    {
+        PlaySfx2D(ProceduralAudioFallback.GetArmorBreak(), 0.85f, 0.96f, 1.04f);
     }
 
     public AudioClip GetWeaponFireClip(string weaponIdOrServerKey)

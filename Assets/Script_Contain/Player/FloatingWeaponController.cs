@@ -106,6 +106,19 @@ public class FloatingWeaponController : MonoBehaviour
         _parentRb = GetComponentInParent<Rigidbody>();
         _parentAgent = GetComponentInParent<NavMeshAgent>();
         _lastWorldPos = transform.position;
+        DisableChildWeaponColliders(weaponVisual);
+    }
+
+    private static void DisableChildWeaponColliders(Transform root)
+    {
+        if (root == null) return;
+        Collider[] cols = root.GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < cols.Length; i++)
+        {
+            if (cols[i] == null) continue;
+            cols[i].enabled = false;
+            cols[i].isTrigger = true;
+        }
     }
 
     private void LateUpdate()
@@ -285,7 +298,9 @@ public class FloatingWeaponController : MonoBehaviour
     public void RefreshMagazineReference(Transform explicitWeaponRoot = null)
     {
         if (weaponVisual == null) weaponVisual = transform;
+        DisableChildWeaponColliders(weaponVisual);
         Transform searchRoot = explicitWeaponRoot != null ? explicitWeaponRoot : weaponVisual;
+        DisableChildWeaponColliders(searchRoot);
         magazineTransform = FindMagazineChild(searchRoot);
         if (magazineTransform != null)
         {

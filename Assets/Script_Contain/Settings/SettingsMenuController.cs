@@ -13,11 +13,19 @@ public class SettingsMenuController : MonoBehaviour
 {
     [Header("Tabs")]
     [SerializeField] private Button controlsTabButton;
+    [SerializeField] private Button keybindsTabButton;
     [SerializeField] private Button audioTabButton;
     [SerializeField] private Button videoTabButton;
     [SerializeField] private GameObject controlsTabContent;
+    [SerializeField] private GameObject keybindsTabContent;
     [SerializeField] private GameObject audioTabContent;
     [SerializeField] private GameObject videoTabContent;
+
+    [Header("Keybinds Tab")]
+    [SerializeField] private RectTransform keybindRowsContainer;
+    [SerializeField] private TextMeshProUGUI keybindFeedbackText;
+    [SerializeField] private Button resetKeybindsButton;
+    [SerializeField] private TMP_FontAsset keybindFontAsset;
 
     [Header("Controls Tab")]
     [SerializeField] private Slider sensitivitySlider;
@@ -56,12 +64,15 @@ public class SettingsMenuController : MonoBehaviour
     private static readonly Color TabActiveText = new Color(1f, 1f, 1f, 1f);
     private static readonly Color TabInactiveText = new Color(1f, 1f, 1f, 0.68f);
 
+    private readonly Dictionary<GameAction, TextMeshProUGUI> _keybindValueTexts = new Dictionary<GameAction, TextMeshProUGUI>();
+    private readonly Dictionary<GameAction, Image> _keybindButtonBgs = new Dictionary<GameAction, Image>();
     private List<GameSettingsManager.ResolutionOption> _resolutions = new List<GameSettingsManager.ResolutionOption>();
     private CanvasGroup _canvasGroup;
     private GameManager _gameManager;
     private TrainingManager _trainingManager;
     private bool _isRefreshingUI;
     private bool _listenersBound;
+    private bool _keybindRowsBuilt;
 
     private void Awake()
     {
@@ -75,17 +86,32 @@ public class SettingsMenuController : MonoBehaviour
 
         SetupSceneContextVisibility();
         BindUIListeners();
+        BuildKeybindRowsIfNeeded();
         SelectTab(0);
         RefreshUIFromSettings();
 
         if (GameSettingsManager.Instance != null)
             GameSettingsManager.Instance.OnSettingsChanged += HandleExternalSettingsChanged;
+        if (KeyBindManager.EnsureInstance() != null)
+            KeyBindManager.Instance.OnBindingsChanged += RefreshKeybindLabels;
     }
 
     private void OnDestroy()
     {
         if (GameSettingsManager.Instance != null)
             GameSettingsManager.Instance.OnSettingsChanged -= HandleExternalSettingsChanged;
+        if (KeyBindManager.Instance != null)
+            KeyBindManager.Instance.OnBindingsChanged -= RefreshKeybindLabels;
+    }
+
+    private void Update()
+    {
+        // Khi mở Settings trên MainMenu (không có GameManager), hỗ trợ bấm ESC để đóng
+        if (_gameManager == null && _canvasGroup != null && _canvasGroup.alpha > 0.5f)
+        {
+            if (Input.GetKeyDown(KeyCode.Escape) && !KeyBindManager.IsListeningForKey && !KeyBindManager.WasCancelledThisFrame)
+                ClosePanel();
+        }
     }
 
     public void OpenPanel()
@@ -110,6 +136,9 @@ public class SettingsMenuController : MonoBehaviour
 
     public void ClosePanel()
     {
+        if (KeyBindManager.IsListeningForKey && KeyBindManager.Instance != null)
+            KeyBindManager.Instance.CancelListening();
+
         if (GameSettingsManager.Instance != null)
             _ = GameSettingsManager.Instance.TrySyncSettingsToNakamaAsync();
 
@@ -131,14 +160,19 @@ public class SettingsMenuController : MonoBehaviour
     public void SelectTab(int tabIndex)
     {
         if (controlsTabContent != null) controlsTabContent.SetActive(tabIndex == 0);
-        if (audioTabContent != null) audioTabContent.SetActive(tabIndex == 1);
-        if (videoTabContent != null) videoTabContent.SetActive(tabIndex == 2);
+        if (keybindsTabContent != null) keybindsTabContent.SetActive(tabIndex == 1);
+        if (audioTabContent != null) audioTabContent.SetActive(tabIndex == 2);
+        if (videoTabContent != null) videoTabContent.SetActive(tabIndex == 3);
 
         SetTabVisual(controlsTabButton, tabIndex == 0);
-        SetTabVisual(audioTabButton, tabIndex == 1);
-        SetTabVisual(videoTabButton, tabIndex == 2);
+        SetTabVisual(keybindsTabButton, tabIndex == 1);
+        SetTabVisual(audioTabButton, tabIndex == 2);
+        SetTabVisual(videoTabButton, tabIndex == 3);
 
-        if (tabIndex == 2 && videoFeedbackText != null)
+        if (tabIndex == 1)
+            RefreshKeybindLabels();
+
+        if (tabIndex == 3 && videoFeedbackText != null)
             videoFeedbackText.text = string.Empty;
     }
 
@@ -184,6 +218,7 @@ public class SettingsMenuController : MonoBehaviour
             UpdatePercentLabel(bgmValueText, settings.BgmVolume);
 
             PopulateVideoDropdowns(settings);
+            RefreshKeybindLabels();
         }
         finally
         {
@@ -210,8 +245,10 @@ public class SettingsMenuController : MonoBehaviour
         _listenersBound = true;
 
         if (controlsTabButton != null) controlsTabButton.onClick.AddListener(() => SelectTab(0));
-        if (audioTabButton != null) audioTabButton.onClick.AddListener(() => SelectTab(1));
-        if (videoTabButton != null) videoTabButton.onClick.AddListener(() => SelectTab(2));
+        if (keybindsTabButton != null) keybindsTabButton.onClick.AddListener(() => SelectTab(1));
+        if (audioTabButton != null) audioTabButton.onClick.AddListener(() => SelectTab(2));
+        if (videoTabButton != null) videoTabButton.onClick.AddListener(() => SelectTab(3));
+        if (resetKeybindsButton != null) resetKeybindsButton.onClick.AddListener(OnResetKeybindsOnlyClicked);
 
         // Guard against double-binding sensitivitySlider if GameManager already listens to the exact same slider
         bool gmOwnsSensitivitySlider = _gameManager != null && _gameManager.sensitivitySlider == sensitivitySlider;
@@ -351,9 +388,146 @@ public class SettingsMenuController : MonoBehaviour
     private void OnResetDefaultsClicked()
     {
         GameSettingsManager.EnsureInstance().ResetToDefaults();
+        KeyBindManager.EnsureInstance().ResetToDefaults();
         RefreshUIFromSettings();
         if (videoFeedbackText != null)
             videoFeedbackText.text = "Đã khôi phục cài đặt mặc định.";
+        if (keybindFeedbackText != null)
+            keybindFeedbackText.text = "Đã đặt lại phím mặc định.";
+    }
+
+    private void OnResetKeybindsOnlyClicked()
+    {
+        KeyBindManager.EnsureInstance().ResetToDefaults();
+        RefreshKeybindLabels();
+        if (keybindFeedbackText != null)
+            keybindFeedbackText.text = "Đã đặt lại toàn bộ phím về mặc định.";
+    }
+
+    private void BuildKeybindRowsIfNeeded()
+    {
+        if (_keybindRowsBuilt || keybindRowsContainer == null)
+            return;
+        _keybindRowsBuilt = true;
+
+        for (int i = keybindRowsContainer.childCount - 1; i >= 0; i--)
+            Destroy(keybindRowsContainer.GetChild(i).gameObject);
+
+        TMP_FontAsset font = keybindFontAsset != null
+            ? keybindFontAsset
+            : (sensitivityValueText != null ? sensitivityValueText.font : TMP_Settings.defaultFontAsset);
+
+        System.Array actions = System.Enum.GetValues(typeof(GameAction));
+        for (int i = 0; i < actions.Length; i++)
+        {
+            GameAction act = (GameAction)actions.GetValue(i);
+
+            var rowGo = new GameObject($"KeyRow_{act}", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(LayoutElement));
+            rowGo.transform.SetParent(keybindRowsContainer, false);
+            var rowRect = rowGo.GetComponent<RectTransform>();
+            rowRect.sizeDelta = new Vector2(0f, 44f);
+            var le = rowGo.GetComponent<LayoutElement>();
+            le.preferredHeight = 44f;
+            le.minHeight = 44f;
+
+            var rowImg = rowGo.GetComponent<Image>();
+            rowImg.color = (i % 2 == 0) ? new Color(1f, 1f, 1f, 0.06f) : new Color(1f, 1f, 1f, 0.025f);
+            rowImg.raycastTarget = false;
+
+            // Action Label
+            var lblGo = new GameObject("ActionLabel", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+            lblGo.transform.SetParent(rowRect, false);
+            var lblRect = lblGo.GetComponent<RectTransform>();
+            lblRect.anchorMin = new Vector2(0f, 0f);
+            lblRect.anchorMax = new Vector2(1f, 1f);
+            lblRect.offsetMin = new Vector2(16f, 2f);
+            lblRect.offsetMax = new Vector2(-220f, -2f);
+            var lblTmp = lblGo.GetComponent<TextMeshProUGUI>();
+            lblTmp.font = font;
+            lblTmp.fontSize = 17f;
+            lblTmp.alignment = TextAlignmentOptions.MidlineLeft;
+            lblTmp.textWrappingMode = TextWrappingModes.NoWrap;
+            lblTmp.overflowMode = TextOverflowModes.Truncate;
+            lblTmp.color = Color.white;
+            lblTmp.text = KeyBindManager.GetActionDisplayName(act);
+            lblTmp.raycastTarget = false;
+
+            // Key Rebind Button
+            var btnGo = new GameObject("KeyButton", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+            btnGo.transform.SetParent(rowRect, false);
+            var btnRect = btnGo.GetComponent<RectTransform>();
+            btnRect.anchorMin = new Vector2(1f, 0.5f);
+            btnRect.anchorMax = new Vector2(1f, 0.5f);
+            btnRect.pivot = new Vector2(1f, 0.5f);
+            btnRect.anchoredPosition = new Vector2(-12f, 0f);
+            btnRect.sizeDelta = new Vector2(190f, 34f);
+
+            var btnImg = btnGo.GetComponent<Image>();
+            btnImg.color = TabInactiveBg;
+
+            var btn = btnGo.GetComponent<Button>();
+            btn.targetGraphic = btnImg;
+
+            var valGo = new GameObject("KeyText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+            valGo.transform.SetParent(btnRect, false);
+            var valRect = valGo.GetComponent<RectTransform>();
+            valRect.anchorMin = Vector2.zero;
+            valRect.anchorMax = Vector2.one;
+            valRect.offsetMin = new Vector2(8f, 2f);
+            valRect.offsetMax = new Vector2(-8f, -2f);
+            var valTmp = valGo.GetComponent<TextMeshProUGUI>();
+            valTmp.font = font;
+            valTmp.fontSize = 16f;
+            valTmp.fontStyle = FontStyles.Bold;
+            valTmp.alignment = TextAlignmentOptions.Center;
+            valTmp.textWrappingMode = TextWrappingModes.NoWrap;
+            valTmp.overflowMode = TextOverflowModes.Truncate;
+            valTmp.color = Color.white;
+            valTmp.raycastTarget = false;
+
+            GameAction captured = act;
+            btn.onClick.AddListener(() => HandleRebindButtonClicked(captured));
+
+            _keybindValueTexts[act] = valTmp;
+            _keybindButtonBgs[act] = btnImg;
+        }
+
+        GameAudioManager.BindButtonsInHierarchy(keybindRowsContainer.gameObject);
+        RefreshKeybindLabels();
+    }
+
+    private void HandleRebindButtonClicked(GameAction action)
+    {
+        if (keybindFeedbackText != null)
+            keybindFeedbackText.text = $"Đang chờ phím cho [{KeyBindManager.GetActionDisplayName(action)}]... (ESC để hủy)";
+
+        KeyBindManager.EnsureInstance().BeginListening(action, msg =>
+        {
+            if (keybindFeedbackText != null)
+                keybindFeedbackText.text = msg;
+            RefreshKeybindLabels();
+        });
+        RefreshKeybindLabels();
+    }
+
+    private void RefreshKeybindLabels()
+    {
+        if (!_keybindRowsBuilt)
+            BuildKeybindRowsIfNeeded();
+
+        foreach (var kvp in _keybindValueTexts)
+        {
+            GameAction act = kvp.Key;
+            TextMeshProUGUI tmp = kvp.Value;
+            if (tmp == null) continue;
+
+            bool listeningThis = KeyBindManager.IsListeningForKey && KeyBindManager.ListeningAction == act;
+            tmp.text = listeningThis ? "Press any key..." : KeyBindManager.GetKeyDisplayName(act);
+            tmp.color = listeningThis ? new Color(1f, 0.894f, 0.839f, 1f) : Color.white;
+
+            if (_keybindButtonBgs.TryGetValue(act, out Image bg) && bg != null)
+                bg.color = listeningThis ? TabActiveBg : TabInactiveBg;
+        }
     }
 
     private async void OnReturnToMainMenuClicked()

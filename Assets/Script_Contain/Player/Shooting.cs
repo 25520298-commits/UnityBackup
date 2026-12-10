@@ -60,6 +60,7 @@ public class Shooting : MonoBehaviour
     public int bulletDamage = 38;
     public float headshotMultiplier = 2.5f;
     public float bulletSpeed = 210f;
+    [Range(1f, 2.5f)] public float bulletSpeedMultiplier = 1.45f;
     private float timer;
     public float timeBetweenBullets = 0.12f;
     public int bulletsPerShot = 1;
@@ -71,6 +72,7 @@ public class Shooting : MonoBehaviour
     public float spreadIncreasePerShot = 0.55f;
     public float spreadDecreaseRate = 8.5f;
 
+    private float _nextFireTime;
     private float currentSpread = 0f;
     private int bulletsFiredInBurst = 0;
     private float burstTimer = 0f;
@@ -120,6 +122,7 @@ public class Shooting : MonoBehaviour
         }
 
         canFire = true;
+        _nextFireTime = 0f;
         EnsureReloadAudioSource();
         if (GameSettingsManager.EnsureInstance() != null)
             GameSettingsManager.Instance.OnSettingsChanged += HandleSettingsChanged;
@@ -181,6 +184,7 @@ public class Shooting : MonoBehaviour
 
     private bool IsGameplayInputBlocked()
     {
+        if (KeyBindManager.IsListeningForKey || KeyBindManager.WasCancelledThisFrame) return true;
         if (InMatchChatController.IsChatOpen || InMatchChatController.WasClosedThisFrame) return true;
         if (BuyMenuController.IsBuyMenuOpen || BuyMenuController.WasClosedThisFrame) return true;
         if (gameManager != null && gameManager.IsGameplayPaused) return true;
@@ -192,7 +196,7 @@ public class Shooting : MonoBehaviour
 
     void Update()
     {
-        if (_waitForMouseRelease && !Input.GetMouseButton(0))
+        if (_waitForMouseRelease && !KeyBindManager.GetKey(GameAction.Fire))
             _waitForMouseRelease = false;
 
         HandleFiring();
@@ -201,7 +205,7 @@ public class Shooting : MonoBehaviour
         HandleSpreadRecovery();
         HandleCrosshairAnimation();
 
-        if (!IsGameplayInputBlocked() && Input.GetKeyDown(KeyCode.R) && !isReloading && currentAmmo < magazineSize && currentReserveAmmo > 0)
+        if (!IsGameplayInputBlocked() && KeyBindManager.GetKeyDown(GameAction.Reload) && !isReloading && currentAmmo < magazineSize && currentReserveAmmo > 0)
         {
             StartReload();
         }
@@ -234,8 +238,8 @@ public class Shooting : MonoBehaviour
         if (Cursor.lockState != CursorLockMode.Locked && EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
             return;
 
-        bool triggerHeld = isAutomatic ? Input.GetMouseButton(0) : Input.GetMouseButtonDown(0);
-        if (triggerHeld && canFire && !isBursting)
+        bool triggerHeld = isAutomatic ? KeyBindManager.GetKey(GameAction.Fire) : KeyBindManager.GetKeyDown(GameAction.Fire);
+        if (triggerHeld && canFire && !isBursting && Time.time >= _nextFireTime)
         {
             if (currentAmmo <= 0)
             {
@@ -244,8 +248,9 @@ public class Shooting : MonoBehaviour
                 return;
             }
 
-            canFire = false;
-            timer = 0f;
+            float interval = Mathf.Max(0.05f, timeBetweenBullets);
+            _nextFireTime = Time.time + interval;
+            timer = interval;
             currentAmmo--;
             UpdateAmmoUI();
 
@@ -255,20 +260,12 @@ public class Shooting : MonoBehaviour
 
     void HandleCooldown()
     {
-        if (!canFire)
-        {
-            timer += Time.deltaTime;
-            if (timer >= timeBetweenBullets)
-            {
-                canFire = true;
-                timer = 0f;
-            }
-        }
+        timer = Mathf.Max(0f, _nextFireTime - Time.time);
     }
 
     void HandleSpreadRecovery()
     {
-        if (!Input.GetMouseButton(0) || !isAutomatic || isReloading)
+        if (!KeyBindManager.GetKey(GameAction.Fire) || !isAutomatic || isReloading)
             currentSpread = Mathf.MoveTowards(currentSpread, baseSpread, spreadDecreaseRate * Time.deltaTime);
     }
 
@@ -345,7 +342,7 @@ public class Shooting : MonoBehaviour
         }
 
         int finalDamage = currentWeaponData != null ? bulletDamage : (_bullet != null ? _bullet.damage : bulletDamage);
-        float finalSpeed = Mathf.Max(160f, bulletSpeed);
+        float finalSpeed = Mathf.Max(230f, bulletSpeed * Mathf.Max(1f, bulletSpeedMultiplier));
         Quaternion baseLookRot = Quaternion.LookRotation(baseDirection);
         int count = Mathf.Max(1, pelletCount);
         string serverWeaponId = GetServerWeaponId();
@@ -484,7 +481,15 @@ public class Shooting : MonoBehaviour
             Shooting[] strayShooters = modelObj.GetComponentsInChildren<Shooting>(true);
             for (int i = 0; i < strayShooters.Length; i++) Destroy(strayShooters[i]);
             Collider[] strayCols = modelObj.GetComponentsInChildren<Collider>(true);
-            for (int i = 0; i < strayCols.Length; i++) Destroy(strayCols[i]);
+            for (int i = 0; i < strayCols.Length; i++)
+            {
+                if (strayCols[i] != null)
+                {
+                    strayCols[i].enabled = false;
+                    strayCols[i].isTrigger = true;
+                    Destroy(strayCols[i]);
+                }
+            }
             Rigidbody[] strayRbs = modelObj.GetComponentsInChildren<Rigidbody>(true);
             for (int i = 0; i < strayRbs.Length; i++) Destroy(strayRbs[i]);
 
@@ -533,6 +538,7 @@ public class Shooting : MonoBehaviour
 
         canFire = !IsGameplayInputBlocked();
         isBursting = false;
+        _nextFireTime = Mathf.Max(_nextFireTime, Time.time + 0.12f);
         timer = 0f;
         UpdateAmmoUI();
     }
@@ -626,6 +632,8 @@ public class Shooting : MonoBehaviour
                 if (col == null) continue;
                 if (col.transform == playerRoot || col.transform.IsChildOf(playerRoot)) continue;
                 if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet")) continue;
+                int mapBoundary = LayerMask.NameToLayer("MapBoundary");
+                if (mapBoundary >= 0 && col.gameObject.layer == mapBoundary) continue;
 
                 EnemyController enemy = col.GetComponentInParent<EnemyController>();
                 if (enemy != null && enemy.IsDead) continue;
@@ -691,6 +699,7 @@ public class Shooting : MonoBehaviour
         currentSpread = baseSpread;
         canFire = true;
         isBursting = false;
+        _nextFireTime = 0f;
         timer = 0f;
         if (floatingWeapon != null) floatingWeapon.SetDeadState(false);
         if (_aimZoom != null) _aimZoom.ResetInstability();

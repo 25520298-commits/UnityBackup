@@ -72,6 +72,10 @@ public static class SetupGameAudioTool
         AudioClip deathClip = LoadClip("death-sound.mp3");
         AudioClip runClip = LoadClip("run.mp3");
         AudioClip clickClip = LoadClip("click-sound.mp3");
+        AudioClip hoverClip = LoadOptionalClip("ui-hover");
+        AudioClip mmStartClip = LoadOptionalClip("matchmaking-start");
+        AudioClip mmCancelClip = LoadOptionalClip("matchmaking-cancel");
+        AudioClip mmFoundClip = LoadOptionalClip("matchmaking-found");
 
         // 3. Gán cho toàn bộ 6 WeaponData
         int weaponsUpdated = 0;
@@ -107,6 +111,10 @@ public static class SetupGameAudioTool
         library.deathClip = deathClip;
         library.runClip = runClip;
         library.uiClickClip = clickClip;
+        library.uiHoverClip = hoverClip;
+        library.matchmakingStartClip = mmStartClip;
+        library.matchmakingCancelClip = mmCancelClip;
+        library.matchFoundClip = mmFoundClip;
 
         EditorUtility.SetDirty(library);
         AssetDatabase.SaveAssets();
@@ -168,6 +176,23 @@ public static class SetupGameAudioTool
         if (clip == null)
             Debug.LogWarning($"[SetupGameAudioTool] Thiếu hoặc chưa nạp được AudioClip tại '{path}'.");
         return clip;
+    }
+
+    private static AudioClip LoadOptionalClip(string baseName)
+    {
+        string[] exts = { ".mp3", ".wav", ".ogg" };
+        for (int i = 0; i < exts.Length; i++)
+        {
+            string p = SoundDir + "/" + baseName + exts[i];
+            if (File.Exists(p))
+            {
+                ConfigureAudioImporter(p, AudioClipLoadType.DecompressOnLoad, 0.75f);
+                AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(p);
+                if (clip != null)
+                    return clip;
+            }
+        }
+        return null;
     }
 
     private static bool AssignWeaponAudio(string assetFileName, AudioClip fire, AudioClip reload, float fireVol, float reloadVol)

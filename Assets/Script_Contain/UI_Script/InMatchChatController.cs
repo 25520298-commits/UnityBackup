@@ -33,6 +33,7 @@ public class InMatchChatController : MonoBehaviour
     [SerializeField] private TMP_InputField chatInputField;
 
     private readonly List<string> _lines = new List<string>(MaxVisibleLines);
+    private readonly HashSet<string> _announcedJoinedUserIds = new HashSet<string>();
     private GameManager _gameManager;
     private MatchGameplayBridge _bridge;
     private CinemachineInputAxisController _inputAxisController;
@@ -101,7 +102,8 @@ public class InMatchChatController : MonoBehaviour
 
         if (!IsChatOpen)
         {
-            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.T))
+            if (!KeyBindManager.IsListeningForKey &&
+                (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || KeyBindManager.GetKeyDown(GameAction.Chat)))
             {
                 if (CanOpenChat())
                     OpenChat();
@@ -161,11 +163,15 @@ public class InMatchChatController : MonoBehaviour
         matchSync.OnChatReceived += HandleChatReceived;
         matchSync.OnOpponentJoined += HandleOpponentJoined;
         matchSync.OnOpponentLeft += HandleOpponentLeft;
+        KeyBindManager.EnsureInstance().OnBindingsChanged += RefreshHintText;
         _isSubscribed = true;
     }
 
     private void UnsubscribeEvents()
     {
+        if (KeyBindManager.Instance != null)
+            KeyBindManager.Instance.OnBindingsChanged -= RefreshHintText;
+
         if (!_isSubscribed || matchSync == null)
         {
             _isSubscribed = false;
@@ -180,6 +186,7 @@ public class InMatchChatController : MonoBehaviour
 
     private bool CanOpenChat()
     {
+        if (KeyBindManager.IsListeningForKey || KeyBindManager.WasCancelledThisFrame) return false;
         if (_gameManager != null && _gameManager.isMenuOpen) return false;
         if (BuyMenuController.IsBuyMenuOpen || BuyMenuController.WasClosedThisFrame) return false;
         if (_bridge != null && _bridge.MatchEnded) return false;
@@ -332,6 +339,9 @@ public class InMatchChatController : MonoBehaviour
     private void HandleOpponentJoined(IUserPresence presence)
     {
         if (presence == null) return;
+        if (!string.IsNullOrEmpty(presence.UserId) && !_announcedJoinedUserIds.Add(presence.UserId))
+            return;
+
         string display = ResolvePresenceName(presence);
         AppendLine($"<color=#FFE4D6>[System]</color> {WrapNoParse(display)} joined");
     }
@@ -339,6 +349,9 @@ public class InMatchChatController : MonoBehaviour
     private void HandleOpponentLeft(IUserPresence presence)
     {
         if (presence == null) return;
+        if (!string.IsNullOrEmpty(presence.UserId))
+            _announcedJoinedUserIds.Remove(presence.UserId);
+
         string display = ResolvePresenceName(presence);
         AppendLine($"<color=#FFE4D6>[System]</color> {WrapNoParse(display)} left");
     }
@@ -376,9 +389,10 @@ public class InMatchChatController : MonoBehaviour
     private void RefreshHintText()
     {
         if (hintText == null) return;
+        string chatKey = KeyBindManager.GetKeyDisplayName(GameAction.Chat);
         hintText.text = IsChatOpen
             ? "ENTER Send   •   ESC Cancel"
-            : "Press T or ENTER to chat";
+            : $"Press [{chatKey}] or ENTER to chat";
     }
 
     private void UpdateCanvasFade()

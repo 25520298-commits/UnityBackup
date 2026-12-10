@@ -11,7 +11,7 @@ public class MapSpawnPointsRegistry : MonoBehaviour
     [Header("Map Config")]
     public string mapName = "Map1";
     public bool useSceneSpawnPoints = true;
-    public float defaultGroundClearance = 0.35f;
+    public float defaultGroundClearance = 0.04f;
 
     public List<SpawnPointMarker> GetMarkersForTeam(SpawnPointMarker.SpawnTeam team)
     {
@@ -106,12 +106,48 @@ public class MapSpawnPointsRegistry : MonoBehaviour
             chosen = markers[hash % markers.Count];
         }
 
-        float clearance = chosen.groundClearance > 0f ? chosen.groundClearance : defaultGroundClearance;
+        float rawClearance = chosen.groundClearance > 0f ? chosen.groundClearance : defaultGroundClearance;
+        float clearance = Mathf.Clamp(rawClearance, 0.02f, 0.08f);
         resolvedPos = chosen.autoSnapToGround
             ? SnapPositionToEnvironmentFloor(chosen.transform.position, clearance, ignoreRoot)
             : chosen.transform.position;
         resolvedRot = Quaternion.Euler(0f, chosen.transform.eulerAngles.y, 0f);
         return true;
+    }
+
+    /// <summary>
+    /// Tính khoảng cách từ gốc Transform (pivot) xuống mặt đáy chân nhân vật (tính theo World Space).
+    /// Local Player (Capsule center.y=0, height=2, scale=5) => 5.0m; RemotePlayer (center.y=1.2, height=2.4) => 0.0m.
+    /// </summary>
+    public static float ComputePivotToFeetOffset(Transform root)
+    {
+        if (root == null)
+            return 0f;
+
+        CapsuleCollider cap = root.GetComponent<CapsuleCollider>();
+        if (cap != null && !cap.isTrigger)
+        {
+            float scaleY = Mathf.Abs(root.lossyScale.y);
+            return Mathf.Max(0f, (cap.height * 0.5f - cap.center.y) * scaleY);
+        }
+
+        Collider rootCol = root.GetComponent<Collider>();
+        if (rootCol != null && !rootCol.isTrigger && rootCol.enabled)
+            return Mathf.Max(0f, root.position.y - rootCol.bounds.min.y);
+
+        return 0f;
+    }
+
+    public static Vector3 FeetPositionToRootPosition(Vector3 feetWorldPos, Transform root)
+    {
+        float offset = ComputePivotToFeetOffset(root);
+        return new Vector3(feetWorldPos.x, feetWorldPos.y + offset, feetWorldPos.z);
+    }
+
+    public static Vector3 RootPositionToFeetPosition(Vector3 rootWorldPos, Transform root)
+    {
+        float offset = ComputePivotToFeetOffset(root);
+        return new Vector3(rootWorldPos.x, rootWorldPos.y - offset, rootWorldPos.z);
     }
 
     public static SpawnPointMarker.SpawnTeam ParseTeam(string teamName)
@@ -126,6 +162,7 @@ public class MapSpawnPointsRegistry : MonoBehaviour
     public static Vector3 SnapPositionToEnvironmentFloor(Vector3 rawPos, float clearance, Transform ignoreRoot = null)
     {
         int envLayer = LayerMask.NameToLayer("Environment");
+        int boundaryLayer = LayerMask.NameToLayer("MapBoundary");
         int mask = envLayer >= 0 ? (1 << envLayer) : ~0;
 
         float probeY = Mathf.Max(rawPos.y + 40f, 80f);
@@ -136,15 +173,19 @@ public class MapSpawnPointsRegistry : MonoBehaviour
         {
             Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
 
-            // Ưu tiên mặt sàn đứng được gần với Y hiện tại của marker hoặc sàn thấp nhất đi được
             float bestDiff = float.MaxValue;
             Vector3 bestPoint = rawPos;
             bool found = false;
+            float clampedClearance = Mathf.Clamp(clearance, 0.02f, 0.12f);
 
             for (int i = 0; i < hits.Length; i++)
             {
                 Collider col = hits[i].collider;
                 if (col == null) continue;
+                if (boundaryLayer >= 0 && col.gameObject.layer == boundaryLayer)
+                    continue;
+                if (string.Equals(col.gameObject.name, "CeilingWall", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (ignoreRoot != null && (col.transform == ignoreRoot || col.transform.IsChildOf(ignoreRoot)))
                     continue;
                 if (col.GetComponentInParent<RemotePlayerIdentity>() != null)
@@ -158,7 +199,7 @@ public class MapSpawnPointsRegistry : MonoBehaviour
                 if (!found || diff < bestDiff)
                 {
                     bestDiff = diff;
-                    bestPoint = hits[i].point + Vector3.up * Mathf.Max(0.05f, clearance);
+                    bestPoint = hits[i].point + Vector3.up * clampedClearance;
                     found = true;
                 }
             }

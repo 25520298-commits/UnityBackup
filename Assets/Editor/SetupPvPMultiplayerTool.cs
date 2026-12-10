@@ -35,44 +35,79 @@ public static class SetupPvPMultiplayerTool
     private const string Map1ScenePath = "Assets/Scenes/Map1.unity";
     private const string Map1GltfPrimaryPath = "Assets/MapAssets/cs_death_match_map_minecraft/scene.gltf";
     private const string Map1GltfFallbackPath = "Assets/Scenes/MapContain/Prefab/scene.gltf";
-    private const float Map1UniformScale = 1.6f;
+    private const float Map1UniformScale = 3.4f;
 
     private const string DesertScenePath = "Assets/Scenes/Map_DesertArena.unity";
     private const string DesertGltfPrimaryPath = "Assets/MapAssets/desert_arena_environment__low_poly_game_asset/scene.gltf";
-    private const float DesertUniformScale = 6.0f;
+    private const float DesertUniformScale = 10.5f;
+
+    private const string BuyMenuPrefabPath = "Assets/Prefab/UI/BuyMenuPanel.prefab";
+    private const string WeaponsAssetDir = "Assets/ScriptableObjects/Weapons";
+    private const string ZeroFrictionMaterialPath = "Assets/Materials/ZeroFrictionEnv.physicMaterial";
+    private const bool EnableAutoTowerLaddersOnMap1 = false;
+    private const string MapBoundaryLayerName = "MapBoundary";
 
     private const string ThemeSpritesDir = "Assets/UI/Theme/Sprites";
     private const string ThemeFontsDir = "Assets/UI/Theme/Fonts";
     private const string DamageVignetteSpritePath = ThemeSpritesDir + "/FX_DamageVignette.png";
     private const string DefaultNakamaLuaPath = @"C:\Users\datcf\NakamaBackend\data\modules\fps_match.lua";
 
-    // Khớp 100% với MAP_SPAWN_POINTS.Map1.Solo / Red / Blue trong fps_match.lua
+    // Khớp 100% với MAP_SPAWN_POINTS.Map1 trong fps_match.lua (Scale 2.4x)
     private static readonly Vector4[] ServerMap1Spawns =
     {
-        new Vector4(-18f, 1f, -18f,  45f),
-        new Vector4( 18f, 1f, -18f, 315f),
-        new Vector4( 18f, 1f,  18f, 225f),
-        new Vector4(-18f, 1f,  18f, 135f),
-        new Vector4(  0f, 1f, -24f,   0f),
-        new Vector4( 24f, 1f,   0f, 270f),
-        new Vector4(  0f, 1f,  24f, 180f),
-        new Vector4(-24f, 1f,   0f,  90f)
+        new Vector4(-28f, 1f, -28f,  45f),
+        new Vector4( 28f, 1f, -28f, 315f),
+        new Vector4( 28f, 1f,  28f, 225f),
+        new Vector4(-28f, 1f,  28f, 135f),
+        new Vector4(  0f, 1f, -36f,   0f),
+        new Vector4( 36f, 1f,   0f, 270f),
+        new Vector4(  0f, 1f,  36f, 180f),
+        new Vector4(-36f, 1f,   0f,  90f)
     };
 
     private static readonly Vector4[] ServerMapRedSpawns =
     {
-        new Vector4(-22f, 1f, -12f, 90f),
-        new Vector4(-22f, 1f,   0f, 90f),
-        new Vector4(-22f, 1f,  12f, 90f),
-        new Vector4(-16f, 1f,  -6f, 90f)
+        new Vector4(-32f, 1f, -18f, 90f),
+        new Vector4(-32f, 1f,   0f, 90f),
+        new Vector4(-32f, 1f,  18f, 90f),
+        new Vector4(-24f, 1f,  -9f, 90f)
     };
 
     private static readonly Vector4[] ServerMapBlueSpawns =
     {
-        new Vector4( 22f, 1f, -12f, 270f),
-        new Vector4( 22f, 1f,   0f, 270f),
-        new Vector4( 22f, 1f,  12f, 270f),
-        new Vector4( 16f, 1f,   6f, 270f)
+        new Vector4( 32f, 1f, -18f, 270f),
+        new Vector4( 32f, 1f,   0f, 270f),
+        new Vector4( 32f, 1f,  18f, 270f),
+        new Vector4( 24f, 1f,   9f, 270f)
+    };
+
+    // Khớp 100% với MAP_SPAWN_POINTS.Map_DesertArena trong fps_match.lua (Scale 10.5x)
+    private static readonly Vector4[] ServerDesertSpawns =
+    {
+        new Vector4(-32f, 1f, -32f,  45f),
+        new Vector4( 32f, 1f, -32f, 315f),
+        new Vector4( 32f, 1f,  32f, 225f),
+        new Vector4(-32f, 1f,  32f, 135f),
+        new Vector4(  0f, 1f, -42f,   0f),
+        new Vector4( 42f, 1f,   0f, 270f),
+        new Vector4(  0f, 1f,  42f, 180f),
+        new Vector4(-42f, 1f,   0f,  90f)
+    };
+
+    private static readonly Vector4[] ServerDesertRedSpawns =
+    {
+        new Vector4(-38f, 1f, -20f, 90f),
+        new Vector4(-38f, 1f,   0f, 90f),
+        new Vector4(-38f, 1f,  20f, 90f),
+        new Vector4(-28f, 1f, -10f, 90f)
+    };
+
+    private static readonly Vector4[] ServerDesertBlueSpawns =
+    {
+        new Vector4( 38f, 1f, -20f, 270f),
+        new Vector4( 38f, 1f,   0f, 270f),
+        new Vector4( 38f, 1f,  20f, 270f),
+        new Vector4( 28f, 1f,  10f, 270f)
     };
 
     [MenuItem("Tools/Multiplayer/Setup All PvP (RemotePlayer + Map1 + Map_DesertArena + MainMenu)", priority = 10)]
@@ -151,8 +186,10 @@ public static class SetupPvPMultiplayerTool
         {
             if (markers[i] == null) continue;
             Undo.RecordObject(markers[i].transform, "Snap Spawn Point Transform");
-            float clearance = markers[i].groundClearance > 0f ? markers[i].groundClearance : 0.35f;
+            float clearance = 0.04f;
+            markers[i].groundClearance = clearance;
             markers[i].transform.position = MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(markers[i].transform.position, clearance);
+            EditorUtility.SetDirty(markers[i]);
             EditorUtility.SetDirty(markers[i].transform);
             snapped++;
         }
@@ -289,7 +326,11 @@ public static class SetupPvPMultiplayerTool
         {
             // Gỡ toàn bộ component điều khiển local / AI / vật lý nặng
             StripComponents<Controller>(instance);
+            StripComponents<ThirdPersonAimZoom>(instance);
+            StripComponents<RunEffect>(instance);
             StripComponents<Shooting>(instance);
+            StripComponents<WeaponInventory>(instance);
+            StripComponents<CameraSnapRotate>(instance);
             StripComponents<GetHit>(instance);
             StripComponents<EnemyController>(instance);
             StripComponents<EnemyShooting>(instance);
@@ -298,6 +339,12 @@ public static class SetupPvPMultiplayerTool
             StripComponents<CinemachineCamera>(instance);
             StripComponents<Rigidbody>(instance);
             StripComponents<UnityEngine.AI.NavMeshAgent>(instance);
+
+            Rigidbody remoteRb = instance.AddComponent<Rigidbody>();
+            remoteRb.isKinematic = true;
+            remoteRb.useGravity = false;
+            remoteRb.interpolation = RigidbodyInterpolation.None;
+            remoteRb.constraints = RigidbodyConstraints.FreezeRotation;
 
             // Đảm bảo HeadHitbox & BodyHitbox luôn là Trigger collider chuẩn cho Bullet raycast
             Collider[] cols = instance.GetComponentsInChildren<Collider>(true);
@@ -488,6 +535,9 @@ public static class SetupPvPMultiplayerTool
 
         Scene targetScene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
 
+        // Đảm bảo SettingsMenuPanel.prefab luôn có đủ 4 tab (bao gồm KEYBINDS)
+        ApplyTrainingGroundUI.EnsureSettingsMenuPrefabUpToDate();
+
         // Nạp lại asset SAU OpenScene vì m_ForceAssetUnloadAndGCOnSceneLoad=1 có thể giải phóng tham chiếu cũ
         GameObject remotePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(RemotePlayerPrefabPath);
         if (remotePrefab == null)
@@ -501,7 +551,29 @@ public static class SetupPvPMultiplayerTool
         Bounds arenaBounds = RebuildCleanArenaGeometry(gltfPrimaryPath, gltfFallbackPath, uniformScale, arenaRootName, envLayer, out int colliderCount, out float mapMaxY);
         Physics.SyncTransforms();
 
-        // B. Tạo 8 điểm Spawn Solo + 4 Red + 4 Blue có Gizmo & MapSpawnPointsRegistry (giữ nguyên vị trí custom nếu đã chỉnh sửa)
+        PhysicsMaterial zeroFrictionMat = EnsureZeroFrictionEnvMaterial();
+        GameObject arenaRootGo = FindRootByName(targetScene, arenaRootName);
+        if (arenaRootGo != null)
+        {
+            OptimizeArenaPropColliders(arenaRootGo, envLayer, zeroFrictionMat);
+        }
+        Physics.SyncTransforms();
+
+        LadderZone.ClearAllLadderZones();
+        LadderZone.ClearAllSmoothStairRamps();
+        if (EnableAutoTowerLaddersOnMap1 && string.Equals(mapName, "Map1", System.StringComparison.OrdinalIgnoreCase))
+        {
+            LadderZone.AutoSetupSceneLadders();
+            AssignPhysicsMaterialByPrefix(LadderZone.LadderBackWallPrefix, zeroFrictionMat);
+        }
+        Physics.SyncTransforms();
+
+        // A2. Dựng Ranh giới Map (4 tường bao vô hình + trần + vùng an toàn MapSafetyBounds)
+        EnsureLayerExists(MapBoundaryLayerName, out int boundaryLayer);
+        RebuildMapBoundaries(arenaBounds, boundaryLayer);
+        Physics.SyncTransforms();
+
+        // B. Tạo hoặc cập nhật 8 điểm Spawn Solo + 4 Red + 4 Blue (giữ vị trí custom nếu đã có, luôn snap sát sàn 0.04m)
         int validSpawnCount = RebuildMapSpawnPoints(mapName, arenaBounds, envLayer, mapMaxY, forceReset: false, out Vector3 primarySpawnPos, out Quaternion primarySpawnRot, out Transform primarySpawnMarker);
 
         // C. Bổ sung Player rig, Camera, GameManager, HUD nếu Scene chưa có
@@ -514,15 +586,16 @@ public static class SetupPvPMultiplayerTool
             CloneGameplayRigFromTestPlace(targetScene);
         }
 
-        // D. Gỡ bỏ triệt để hệ thống & UI Training Ground khỏi Scene PvP (giữ HP/Ammo/Crosshair/Hitmarker & SettingsMenu)
+        // D. Gỡ bỏ hệ thống & UI Training Ground khỏi Scene PvP (GIỮ LẠI BuyMenuPanel + WeaponInventory cho PvP)
         RemoveTrainingGroundFromMap1(targetScene);
 
-        // E. Bật serverControlledHealth trên Player & đặt về vị trí sàn an toàn khớp fps_match.lua
+        // E. Bật serverControlledHealth trên Player, trang bị WeaponInventory + BuyMenuPanel PvP & đặt tại điểm spawn
         Controller playerCtrl = Object.FindFirstObjectByType<Controller>(FindObjectsInactive.Include);
         GetHit playerGetHit = null;
         Shooting playerShooting = null;
         if (playerCtrl != null)
         {
+            EnsurePvPWeaponInventoryAndBuyMenu(targetScene, playerCtrl.gameObject);
             playerGetHit = playerCtrl.GetComponent<GetHit>();
             playerShooting = playerCtrl.GetComponentInChildren<Shooting>(true);
 
@@ -536,17 +609,29 @@ public static class SetupPvPMultiplayerTool
 
             if (playerCtrl.TryGetComponent<Rigidbody>(out var rb))
             {
-                rb.useGravity = false;
+                rb.useGravity = true;
                 rb.collisionDetectionMode = CollisionDetectionMode.Continuous;
                 rb.constraints = RigidbodyConstraints.FreezeRotation;
                 EditorUtility.SetDirty(rb);
             }
 
+            if (playerCtrl.TryGetComponent<CapsuleCollider>(out var cap) && cap.radius >= 0.48f)
+            {
+                cap.radius = 0.42f;
+                EditorUtility.SetDirty(cap);
+            }
+
+            playerCtrl.maxSlopeAngle = 50f;
+            playerCtrl.maxStepHeight = 0.65f;
+            playerCtrl.autoSetupRuntimeLadders = false;
+            EditorUtility.SetDirty(playerCtrl);
+
             Physics.SyncTransforms();
-            Vector3 safePos = validSpawnCount > 0
+            Vector3 safeFeetPos = validSpawnCount > 0
                 ? primarySpawnPos
-                : FindSafeFloorPoint(new Vector3(0f, mapMaxY + 20f, 0f), envLayer);
-            playerCtrl.transform.SetPositionAndRotation(safePos, primarySpawnRot);
+                : MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(new Vector3(0f, mapMaxY + 20f, 0f), 0.04f, playerCtrl.transform);
+            Vector3 safeRootPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(safeFeetPos, playerCtrl.transform);
+            playerCtrl.transform.SetPositionAndRotation(safeRootPos, primarySpawnRot);
             EditorUtility.SetDirty(playerCtrl.gameObject);
 
             if (playerShooting != null)
@@ -627,9 +712,10 @@ public static class SetupPvPMultiplayerTool
 
         int remTraining = Object.FindObjectsByType<TrainingManager>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length;
         int remTrainingHud = Object.FindObjectsByType<TrainingHUDController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length;
-        int remBuyMenu = Object.FindObjectsByType<BuyMenuController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length;
+        int buyMenuCount = Object.FindObjectsByType<BuyMenuController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length;
+        int boundaryCount = GameObject.Find("MapBoundaries") != null ? GameObject.Find("MapBoundaries").transform.childCount : 0;
         int missingScripts = CountMissingScriptsInScene(targetScene);
-        Debug.Log($"[SetupPvPMultiplayerTool] {mapName} PvP Audit -> Bounds={arenaBounds.size}, Colliders={colliderCount}, ValidSpawns={validSpawnCount}/{ServerMap1Spawns.Length}, PlayerPos={playerCtrl?.transform.position}, TrainingLeft={remTraining}/{remTrainingHud}/{remBuyMenu}, MissingScripts={missingScripts}");
+        Debug.Log($"[SetupPvPMultiplayerTool] {mapName} PvP Audit -> Scale={uniformScale}, Bounds={arenaBounds.size}, Colliders={colliderCount}, Boundaries={boundaryCount}, ValidSpawns={validSpawnCount}/8, BuyMenu={buyMenuCount}, TrainingLeft={remTraining}/{remTrainingHud}, MissingScripts={missingScripts}");
         return true;
     }
 
@@ -804,6 +890,7 @@ public static class SetupPvPMultiplayerTool
                 registry = existingContainer.AddComponent<MapSpawnPointsRegistry>();
             registry.mapName = mapName;
             registry.useSceneSpawnPoints = true;
+            registry.defaultGroundClearance = 0.04f;
             EditorUtility.SetDirty(registry);
 
             int soloCounter = 0;
@@ -836,9 +923,15 @@ public static class SetupPvPMultiplayerTool
                         marker.spawnIndex = soloCounter++;
                     }
                     marker.autoSnapToGround = true;
-                    marker.groundClearance = 0.35f;
-                    EditorUtility.SetDirty(marker);
                 }
+
+                marker.groundClearance = 0.04f;
+                if (marker.autoSnapToGround)
+                {
+                    child.position = MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(child.position, 0.04f);
+                    EditorUtility.SetDirty(child);
+                }
+                EditorUtility.SetDirty(marker);
 
                 if (primaryMarker == null || (marker.team == SpawnPointMarker.SpawnTeam.Solo && marker.spawnIndex == 0))
                 {
@@ -863,19 +956,838 @@ public static class SetupPvPMultiplayerTool
         MapSpawnPointsRegistry newRegistry = spawnContainer.AddComponent<MapSpawnPointsRegistry>();
         newRegistry.mapName = mapName;
         newRegistry.useSceneSpawnPoints = true;
-        newRegistry.defaultGroundClearance = 0.35f;
+        newRegistry.defaultGroundClearance = 0.04f;
 
         float rayStartY = Mathf.Max(mapMaxY + 25f, arenaBounds.max.y + 15f);
         float rayDist = rayStartY + 80f;
         int envMask = 1 << envLayer;
 
         int validCount = 0;
-        validCount += CreateSpawnMarkersForTeam(spawnContainer.transform, ServerMap1Spawns, SpawnPointMarker.SpawnTeam.Solo, "Spawn", envMask, rayStartY, rayDist, ref primaryPos, ref primaryRot, ref primaryMarker);
-        CreateSpawnMarkersForTeam(spawnContainer.transform, ServerMapRedSpawns, SpawnPointMarker.SpawnTeam.Red, "Red", envMask, rayStartY, rayDist, ref primaryPos, ref primaryRot, ref primaryMarker);
-        CreateSpawnMarkersForTeam(spawnContainer.transform, ServerMapBlueSpawns, SpawnPointMarker.SpawnTeam.Blue, "Blue", envMask, rayStartY, rayDist, ref primaryPos, ref primaryRot, ref primaryMarker);
+        bool isDesert = string.Equals(mapName, "Map_DesertArena", System.StringComparison.OrdinalIgnoreCase);
+        Vector4[] soloSpawns = isDesert ? ServerDesertSpawns : ServerMap1Spawns;
+        Vector4[] redSpawns = isDesert ? ServerDesertRedSpawns : ServerMapRedSpawns;
+        Vector4[] blueSpawns = isDesert ? ServerDesertBlueSpawns : ServerMapBlueSpawns;
+
+        validCount += CreateSpawnMarkersForTeam(spawnContainer.transform, soloSpawns, SpawnPointMarker.SpawnTeam.Solo, "Spawn", envMask, rayStartY, rayDist, ref primaryPos, ref primaryRot, ref primaryMarker);
+        CreateSpawnMarkersForTeam(spawnContainer.transform, redSpawns, SpawnPointMarker.SpawnTeam.Red, "Red", envMask, rayStartY, rayDist, ref primaryPos, ref primaryRot, ref primaryMarker);
+        CreateSpawnMarkersForTeam(spawnContainer.transform, blueSpawns, SpawnPointMarker.SpawnTeam.Blue, "Blue", envMask, rayStartY, rayDist, ref primaryPos, ref primaryRot, ref primaryMarker);
 
         EditorUtility.SetDirty(spawnContainer);
         return validCount;
+    }
+
+    private static void EnsureLayerExists(string layerName, out int resolvedLayer)
+    {
+        resolvedLayer = LayerMask.NameToLayer(layerName);
+        if (resolvedLayer >= 0)
+            return;
+
+        Object[] tagAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/TagManager.asset");
+        if (tagAssets != null && tagAssets.Length > 0)
+        {
+            var tagManager = new SerializedObject(tagAssets[0]);
+            SerializedProperty layersProp = tagManager.FindProperty("layers");
+            if (layersProp != null)
+            {
+                for (int i = 8; i < layersProp.arraySize; i++)
+                {
+                    SerializedProperty sp = layersProp.GetArrayElementAtIndex(i);
+                    if (sp != null && string.IsNullOrEmpty(sp.stringValue))
+                    {
+                        sp.stringValue = layerName;
+                        tagManager.ApplyModifiedPropertiesWithoutUndo();
+                        AssetDatabase.SaveAssets();
+                        resolvedLayer = i;
+                        return;
+                    }
+                }
+            }
+        }
+
+        resolvedLayer = LayerMask.NameToLayer("Ignore Raycast");
+        if (resolvedLayer < 0) resolvedLayer = 2;
+    }
+
+    private static void RebuildMapBoundaries(Bounds arenaBounds, int boundaryLayer)
+    {
+        GameObject old = GameObject.Find("MapBoundaries");
+        if (old != null)
+            Object.DestroyImmediate(old);
+
+        GameObject root = new GameObject("MapBoundaries");
+        root.layer = boundaryLayer;
+        MapSafetyBounds safety = root.AddComponent<MapSafetyBounds>();
+        safety.ConfigureBounds(arenaBounds);
+
+        float thickness = 4f;
+        float wallHeight = 45f;
+        float wallBottomY = arenaBounds.min.y - 5f;
+        float wallCenterY = wallBottomY + wallHeight * 0.5f;
+        float sizeX = Mathf.Max(20f, arenaBounds.size.x) + thickness * 2f;
+        float sizeZ = Mathf.Max(20f, arenaBounds.size.z) + thickness * 2f;
+
+        CreateBoundaryBox(root.transform, "NorthWall", boundaryLayer,
+            new Vector3(arenaBounds.center.x, wallCenterY, arenaBounds.max.z + thickness * 0.5f),
+            new Vector3(sizeX, wallHeight, thickness));
+
+        CreateBoundaryBox(root.transform, "SouthWall", boundaryLayer,
+            new Vector3(arenaBounds.center.x, wallCenterY, arenaBounds.min.z - thickness * 0.5f),
+            new Vector3(sizeX, wallHeight, thickness));
+
+        CreateBoundaryBox(root.transform, "EastWall", boundaryLayer,
+            new Vector3(arenaBounds.max.x + thickness * 0.5f, wallCenterY, arenaBounds.center.z),
+            new Vector3(thickness, wallHeight, sizeZ));
+
+        CreateBoundaryBox(root.transform, "WestWall", boundaryLayer,
+            new Vector3(arenaBounds.min.x - thickness * 0.5f, wallCenterY, arenaBounds.center.z),
+            new Vector3(thickness, wallHeight, sizeZ));
+
+        CreateBoundaryBox(root.transform, "CeilingWall", boundaryLayer,
+            new Vector3(arenaBounds.center.x, wallBottomY + wallHeight + thickness * 0.5f, arenaBounds.center.z),
+            new Vector3(sizeX, thickness, sizeZ));
+
+        EditorUtility.SetDirty(root);
+    }
+
+    private struct QuantizedPosKey : System.IEquatable<QuantizedPosKey>
+    {
+        public readonly int X;
+        public readonly int Y;
+        public readonly int Z;
+
+        public QuantizedPosKey(int x, int y, int z)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+        }
+
+        public bool Equals(QuantizedPosKey other)
+        {
+            return X == other.X && Y == other.Y && Z == other.Z;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is QuantizedPosKey other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = X * 73856093;
+                hash ^= Y * 19349663;
+                hash ^= Z * 83492791;
+                return hash;
+            }
+        }
+    }
+
+    private static PhysicsMaterial EnsureZeroFrictionEnvMaterial()
+    {
+        string dir = Path.GetDirectoryName(ZeroFrictionMaterialPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            Directory.CreateDirectory(dir);
+
+        PhysicsMaterial mat = AssetDatabase.LoadAssetAtPath<PhysicsMaterial>(ZeroFrictionMaterialPath);
+        if (mat == null)
+        {
+            mat = new PhysicsMaterial("ZeroFrictionEnv");
+            AssetDatabase.CreateAsset(mat, ZeroFrictionMaterialPath);
+        }
+
+        mat.dynamicFriction = 0f;
+        mat.staticFriction = 0f;
+        mat.bounciness = 0f;
+        mat.frictionCombine = PhysicsMaterialCombine.Minimum;
+        mat.bounceCombine = PhysicsMaterialCombine.Minimum;
+        EditorUtility.SetDirty(mat);
+        AssetDatabase.SaveAssets();
+        return mat;
+    }
+
+    private static void AssignPhysicsMaterialByPrefix(string prefix, PhysicsMaterial mat)
+    {
+        if (mat == null || string.IsNullOrEmpty(prefix))
+            return;
+
+        Transform[] all = Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        for (int i = 0; i < all.Length; i++)
+        {
+            Transform t = all[i];
+            if (t == null || !t.gameObject.name.StartsWith(prefix, System.StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            Collider[] cols = t.GetComponents<Collider>();
+            for (int c = 0; c < cols.Length; c++)
+            {
+                if (cols[c] != null)
+                {
+                    cols[c].sharedMaterial = mat;
+                    EditorUtility.SetDirty(cols[c]);
+                }
+            }
+        }
+    }
+
+    private static void OptimizeArenaPropColliders(GameObject arenaRoot, int envLayer, PhysicsMaterial zeroFrictionMat)
+    {
+        if (arenaRoot == null)
+            return;
+
+        Transform existingContainer = arenaRoot.transform.Find("OptimizedPropColliders");
+        if (existingContainer != null)
+            Object.DestroyImmediate(existingContainer.gameObject);
+
+        GameObject container = new GameObject("OptimizedPropColliders");
+        container.layer = envLayer;
+        container.transform.SetParent(arenaRoot.transform, false);
+
+        MeshRenderer[] renderers = arenaRoot.GetComponentsInChildren<MeshRenderer>(true);
+        bool hasPrimaryBarrel015 = false;
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            if (renderers[i] != null &&
+                renderers[i].gameObject.name.IndexOf("Barrel_Material.015", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hasPrimaryBarrel015 = true;
+                break;
+            }
+        }
+
+        int crateCount = 0;
+        int barrelCount = 0;
+        int stairRampCount = 0;
+        int ladderWallCount = 0;
+        int stairOrLadderStripped = 0;
+
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            MeshRenderer mr = renderers[i];
+            if (mr == null)
+                continue;
+
+            GameObject go = mr.gameObject;
+            string n = go.name;
+            MeshFilter mf = go.GetComponent<MeshFilter>();
+
+            bool isStairWhite = n.IndexOf("StairWhite", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isLadder = n.IndexOf("Ladder", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isCrate = n.IndexOf("Box_", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           n.IndexOf("Crate", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           HasMaterialWithToken(mr, "Crate");
+            bool isBarrel = n.IndexOf("Barrel", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            HasMaterialWithToken(mr, "Barrel");
+
+            if (isStairWhite)
+            {
+                StripMeshColliders(go);
+                stairOrLadderStripped++;
+                List<VertexClusterData> stairClusters = SplitMeshIntoWorldVertexClusters(mf, go.transform, mr.bounds, 0.15f);
+                for (int s = 0; s < stairClusters.Count; s++)
+                {
+                    if (BuildSolidStairRampAssembly(container.transform, stairRampCount, n, stairClusters[s], envLayer, zeroFrictionMat))
+                    {
+                        stairRampCount++;
+                    }
+                }
+                continue;
+            }
+
+            if (isLadder)
+            {
+                StripMeshColliders(go);
+                stairOrLadderStripped++;
+                // Keep ladder decorative only (no LadderZone climb trigger on Map1); place flat backing wall BoxCollider behind rungs.
+                List<Bounds> ladderBounds = SplitMeshIntoWorldClusterBounds(mf, go.transform, mr.bounds, 0.15f);
+                for (int l = 0; l < ladderBounds.Count; l++)
+                {
+                    Bounds lb = ladderBounds[l];
+                    if (lb.size.y < 1.0f) continue;
+
+                    bool thinAlongX = lb.size.x <= lb.size.z;
+                    Vector3 facingOut = thinAlongX
+                        ? new Vector3(lb.center.x >= 0f ? -1f : 1f, 0f, 0f)
+                        : new Vector3(0f, 0f, lb.center.z >= 0f ? -1f : 1f);
+
+                    GameObject wallGo = new GameObject("LadderWallCol_" + ladderWallCount++);
+                    wallGo.layer = envLayer;
+                    wallGo.isStatic = true;
+                    wallGo.transform.SetParent(container.transform, true);
+                    wallGo.transform.position = lb.center - facingOut * 0.15f;
+                    wallGo.transform.rotation = Quaternion.identity;
+
+                    BoxCollider box = wallGo.AddComponent<BoxCollider>();
+                    box.isTrigger = false;
+                    box.sharedMaterial = zeroFrictionMat;
+                    box.size = new Vector3(
+                        thinAlongX ? 0.45f : Mathf.Max(0.8f, lb.size.x),
+                        Mathf.Max(1f, lb.size.y),
+                        thinAlongX ? Mathf.Max(0.8f, lb.size.z) : 0.45f);
+                }
+                continue;
+            }
+
+            if (isCrate)
+            {
+                StripMeshColliders(go);
+                List<Bounds> crateBounds = SplitMeshIntoWorldClusterBounds(mf, go.transform, mr.bounds, 0.15f);
+                for (int c = 0; c < crateBounds.Count; c++)
+                {
+                    Bounds b = crateBounds[c];
+                    if (b.size.x < 0.2f || b.size.y < 0.2f || b.size.z < 0.2f)
+                        continue;
+
+                    GameObject colGo = new GameObject("CrateCol_" + crateCount++);
+                    colGo.layer = envLayer;
+                    colGo.isStatic = true;
+                    colGo.transform.SetParent(container.transform, true);
+                    colGo.transform.position = b.center;
+                    colGo.transform.rotation = Quaternion.identity;
+
+                    BoxCollider box = colGo.AddComponent<BoxCollider>();
+                    box.isTrigger = false;
+                    box.size = b.size;
+                    box.sharedMaterial = zeroFrictionMat;
+                }
+                continue;
+            }
+
+            if (isBarrel)
+            {
+                StripMeshColliders(go);
+
+                bool shouldCreateCapsule = true;
+                if (hasPrimaryBarrel015)
+                {
+                    shouldCreateCapsule = n.IndexOf("Barrel_Material.015", System.StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                else if (mr.bounds.size.y < 0.5f)
+                {
+                    shouldCreateCapsule = false;
+                }
+
+                if (shouldCreateCapsule)
+                {
+                    List<Bounds> barrelBounds = SplitMeshIntoWorldClusterBounds(mf, go.transform, mr.bounds, 0.15f);
+                    for (int c = 0; c < barrelBounds.Count; c++)
+                    {
+                        Bounds b = barrelBounds[c];
+                        if (b.size.y < 0.5f)
+                            continue;
+
+                        float radius = Mathf.Max(0.25f, Mathf.Max(b.size.x, b.size.z) * 0.5f);
+                        float height = Mathf.Max(b.size.y, radius * 2f);
+
+                        GameObject colGo = new GameObject("BarrelCol_" + barrelCount++);
+                        colGo.layer = envLayer;
+                        colGo.isStatic = true;
+                        colGo.transform.SetParent(container.transform, true);
+                        colGo.transform.position = b.center;
+                        colGo.transform.rotation = Quaternion.identity;
+
+                        CapsuleCollider cap = colGo.AddComponent<CapsuleCollider>();
+                        cap.isTrigger = false;
+                        cap.direction = 1;
+                        cap.radius = radius;
+                        cap.height = height;
+                        cap.sharedMaterial = zeroFrictionMat;
+                    }
+                }
+                continue;
+            }
+
+            // Toàn bộ sàn, tường, nhà còn lại dùng ZeroFriction material để chống bám dính
+            Collider[] cols = go.GetComponents<Collider>();
+            for (int c = 0; c < cols.Length; c++)
+            {
+                if (cols[c] != null && !cols[c].isTrigger)
+                {
+                    cols[c].sharedMaterial = zeroFrictionMat;
+                    EditorUtility.SetDirty(cols[c]);
+                }
+            }
+        }
+
+        EditorUtility.SetDirty(container);
+        Debug.Log($"[SetupPvPMultiplayerTool] OptimizeArenaPropColliders -> Stripped={stairOrLadderStripped}, SolidStairRamps={stairRampCount}, LadderFlatWalls={ladderWallCount}, CrateBoxes={crateCount}, BarrelCapsules={barrelCount}");
+    }
+
+    private struct VertexClusterData
+    {
+        public Bounds Bounds;
+        public List<Vector3> Points;
+    }
+
+    private static bool BuildSolidStairRampAssembly(
+        Transform parent,
+        int stairIndex,
+        string sourceName,
+        VertexClusterData cluster,
+        int envLayer,
+        PhysicsMaterial zeroFrictionMat)
+    {
+        Bounds cb = cluster.Bounds;
+        List<Vector3> pts = cluster.Points;
+        if (pts == null || pts.Count < 4)
+            return false;
+
+        float rise = cb.size.y;
+        if (rise < 2.0f)
+            return false;
+
+        // Xác định hướng đi lên (bottomPoint -> topPoint) từ đỉnh mesh world-space, không đoán từ transform.forward
+        float xDeltaY = ComputeAxisElevationDelta(pts, cb.min.x, cb.max.x, useX: true);
+        float zDeltaY = ComputeAxisElevationDelta(pts, cb.min.z, cb.max.z, useX: false);
+        bool alongX = Mathf.Abs(xDeltaY) > Mathf.Abs(zDeltaY) + 0.25f ||
+                      (Mathf.Abs(Mathf.Abs(xDeltaY) - Mathf.Abs(zDeltaY)) <= 0.25f && cb.size.x >= cb.size.z);
+
+        Vector3 horizDir = alongX
+            ? new Vector3(xDeltaY >= 0f ? 1f : -1f, 0f, 0f)
+            : new Vector3(0f, 0f, zDeltaY >= 0f ? 1f : -1f);
+        Vector3 rightDir = Vector3.Cross(Vector3.up, horizDir).normalized;
+
+        float minS = float.MaxValue;
+        float maxS = float.MinValue;
+        float minR = float.MaxValue;
+        float maxR = float.MinValue;
+
+        for (int i = 0; i < pts.Count; i++)
+        {
+            Vector3 p = pts[i];
+            float s = Vector3.Dot(p, horizDir);
+            float r = Vector3.Dot(p, rightDir);
+            if (s < minS) minS = s;
+            if (s > maxS) maxS = s;
+            if (r < minR) minR = r;
+            if (r > maxR) maxR = r;
+        }
+
+        float horizSpan = maxS - minS;
+        float width = maxR - minR;
+        if (horizSpan < 0.5f || width < 0.5f)
+            return false;
+
+        float theta = Mathf.Atan2(rise, horizSpan);
+        float slopeDeg = theta * Mathf.Rad2Deg;
+        if (slopeDeg < 15f || slopeDeg > 55f)
+            return false;
+
+        float sinT = Mathf.Sin(theta);
+        float cosT = Mathf.Cos(theta);
+        Vector3 normalUp = (-sinT * horizDir + cosT * Vector3.up).normalized;
+
+        // Mặt trên của Ramp Collider bám tiếp tuyến qua toàn bộ mép ngoài từng bậc thang
+        float maxD = float.MinValue;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            float d = Vector3.Dot(pts[i], normalUp);
+            if (d > maxD) maxD = d;
+        }
+        maxD += 0.04f;
+
+        float minY = cb.min.y;
+        float maxY = cb.max.y;
+        float sBottom = (cosT * minY - maxD) / sinT;
+        float sTop = Mathf.Min((cosT * maxY - maxD) / sinT, maxS - 0.05f);
+        float rCenter = (minR + maxR) * 0.5f;
+
+        Vector3 pBottomExact = horizDir * sBottom + Vector3.up * minY + rightDir * rCenter;
+        Vector3 pTopExact = horizDir * sTop + Vector3.up * maxY + rightDir * rCenter;
+
+        // Kéo dài chân ramp xuống nhẹ để bước lên từ sàn êm, giữ đỉnh khớp cao độ maxY nối liền StairTopLanding
+        Vector3 pBotExt = horizDir * (sBottom - 0.22f * cosT) + Vector3.up * (minY - 0.22f * sinT) + rightDir * rCenter;
+        Vector3 slopeVec = pTopExact - pBotExt;
+        float slopeLen = slopeVec.magnitude;
+        if (slopeLen < 0.5f)
+            return false;
+
+        Vector3 slopeForward = slopeVec / slopeLen;
+        float rampThickness = 2.4f;
+        Vector3 rampMidTop = (pBotExt + pTopExact) * 0.5f;
+
+        GameObject rampGo = new GameObject("SmoothStairRamp_" + stairIndex + "_" + sourceName);
+        rampGo.layer = envLayer;
+        rampGo.isStatic = true;
+        rampGo.transform.SetParent(parent, true);
+        rampGo.transform.position = rampMidTop - normalUp * (rampThickness * 0.5f);
+        rampGo.transform.rotation = Quaternion.LookRotation(slopeForward, normalUp);
+
+        BoxCollider rampBox = rampGo.AddComponent<BoxCollider>();
+        rampBox.isTrigger = false;
+        rampBox.sharedMaterial = zeroFrictionMat;
+        rampBox.size = new Vector3(width, rampThickness, slopeLen);
+
+        // Khối đỉnh nối liền mặt sàn tầng trên
+        float landingStartS = Mathf.Max(minS, sTop - 0.15f);
+        float landingEndS = maxS + 0.25f;
+        float landingDepth = Mathf.Max(0.5f, landingEndS - landingStartS);
+        GameObject landingGo = new GameObject("StairTopLanding_" + stairIndex + "_" + sourceName);
+        landingGo.layer = envLayer;
+        landingGo.isStatic = true;
+        landingGo.transform.SetParent(parent, true);
+        landingGo.transform.position = horizDir * ((landingStartS + landingEndS) * 0.5f)
+                                     + Vector3.up * ((minY + maxY) * 0.5f)
+                                     + rightDir * rCenter;
+        landingGo.transform.rotation = Quaternion.LookRotation(horizDir, Vector3.up);
+
+        BoxCollider landingBox = landingGo.AddComponent<BoxCollider>();
+        landingBox.isTrigger = false;
+        landingBox.sharedMaterial = zeroFrictionMat;
+        landingBox.size = new Vector3(width, rise, landingDepth);
+
+        // 4 khối đặc bên dưới gầm cầu thang bịt kín hoàn toàn khoảng rỗng
+        float coreStartS = Mathf.Max(minS, sBottom);
+        float coreEndS = sTop;
+        int coreSlices = 4;
+        float tanTheta = Mathf.Tan(theta);
+        for (int k = 0; k < coreSlices; k++)
+        {
+            float t0 = k / (float)coreSlices;
+            float t1 = (k + 1) / (float)coreSlices;
+            float s0 = Mathf.Lerp(coreStartS, coreEndS, t0);
+            float s1 = Mathf.Lerp(coreStartS, coreEndS, t1);
+            float sliceDepth = s1 - s0;
+            if (sliceDepth < 0.15f)
+                continue;
+
+            float surfaceAtStart = minY + (s0 - sBottom) * tanTheta;
+            float sliceTopY = Mathf.Clamp(surfaceAtStart - 0.15f, minY + 0.25f, maxY - 0.05f);
+            float sliceHeight = sliceTopY - minY;
+            if (sliceHeight < 0.25f)
+                continue;
+
+            GameObject coreGo = new GameObject($"StairCoreBlock_{stairIndex}_{k}");
+            coreGo.layer = envLayer;
+            coreGo.isStatic = true;
+            coreGo.transform.SetParent(parent, true);
+            coreGo.transform.position = horizDir * ((s0 + s1) * 0.5f)
+                                      + Vector3.up * (minY + sliceHeight * 0.5f)
+                                      + rightDir * rCenter;
+            coreGo.transform.rotation = Quaternion.LookRotation(horizDir, Vector3.up);
+
+            BoxCollider coreBox = coreGo.AddComponent<BoxCollider>();
+            coreBox.isTrigger = false;
+            coreBox.sharedMaterial = zeroFrictionMat;
+            coreBox.size = new Vector3(width, sliceHeight, sliceDepth);
+        }
+
+        // Tự kiểm chứng 5 tia Raycast từ trên xuống dọc theo cầu thang
+        Physics.SyncTransforms();
+        int envMask = 1 << envLayer;
+        float rayStartY = maxY + 6f;
+        float rayMaxDist = rise + 12f;
+        float prevHitY = float.MinValue;
+        bool allHit = true;
+        bool monotonic = true;
+        var sbHeights = new StringBuilder();
+
+        for (int r = 0; r < 5; r++)
+        {
+            float t = 0.10f + 0.20f * r;
+            Vector3 probePos = Vector3.Lerp(pBottomExact, pTopExact, t);
+            Vector3 origin = new Vector3(probePos.x, rayStartY, probePos.z);
+
+            if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, rayMaxDist, envMask, QueryTriggerInteraction.Ignore) &&
+                hit.collider != null &&
+                (hit.collider.gameObject.name.StartsWith("SmoothStairRamp_", System.StringComparison.OrdinalIgnoreCase) ||
+                 hit.collider.gameObject.name.StartsWith("StairTopLanding_", System.StringComparison.OrdinalIgnoreCase)))
+            {
+                if (r > 0) sbHeights.Append(" -> ");
+                sbHeights.Append(hit.point.y.ToString("F2", CultureInfo.InvariantCulture));
+                if (hit.point.y <= prevHitY + 0.01f)
+                    monotonic = false;
+                prevHitY = hit.point.y;
+            }
+            else
+            {
+                allHit = false;
+                if (r > 0) sbHeights.Append(" -> ");
+                sbHeights.Append("MISS");
+            }
+        }
+
+        string report = $"[StairVerify #{stairIndex}] {sourceName} | slope={slopeDeg:F1}° | center={rampGo.transform.position} | size={rampBox.size} | 5-Ray Y=[{sbHeights}]";
+        if (allHit && monotonic)
+            Debug.Log(report);
+        else
+            Debug.LogError(report + " (FAILED RAYCAST VERIFY!)");
+
+        return true;
+    }
+
+    private static float ComputeAxisElevationDelta(List<Vector3> pts, float minCoord, float maxCoord, bool useX)
+    {
+        float span = maxCoord - minCoord;
+        if (span < 0.01f)
+            return 0f;
+
+        float lowCut = minCoord + span * 0.25f;
+        float highCut = maxCoord - span * 0.25f;
+        float lowSum = 0f;
+        float highSum = 0f;
+        int lowCount = 0;
+        int highCount = 0;
+
+        for (int i = 0; i < pts.Count; i++)
+        {
+            Vector3 p = pts[i];
+            float c = useX ? p.x : p.z;
+            if (c <= lowCut)
+            {
+                lowSum += p.y;
+                lowCount++;
+            }
+            if (c >= highCut)
+            {
+                highSum += p.y;
+                highCount++;
+            }
+        }
+
+        if (lowCount == 0 || highCount == 0)
+            return 0f;
+
+        return (highSum / highCount) - (lowSum / lowCount);
+    }
+
+    private static List<VertexClusterData> SplitMeshIntoWorldVertexClusters(
+        MeshFilter mf,
+        Transform tr,
+        Bounds fallbackWorldBounds,
+        float cellSize)
+    {
+        var result = new List<VertexClusterData>();
+        if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable)
+        {
+            result.Add(new VertexClusterData
+            {
+                Bounds = fallbackWorldBounds,
+                Points = new List<Vector3>()
+            });
+            return result;
+        }
+
+        Mesh mesh = mf.sharedMesh;
+        Vector3[] verts = mesh.vertices;
+        int[] tris = mesh.triangles;
+        if (verts == null || verts.Length == 0 || tris == null || tris.Length < 3)
+        {
+            result.Add(new VertexClusterData
+            {
+                Bounds = fallbackWorldBounds,
+                Points = new List<Vector3>()
+            });
+            return result;
+        }
+
+        int n = verts.Length;
+        int[] parent = new int[n];
+        Vector3[] worldVerts = new Vector3[n];
+        var buckets = new Dictionary<QuantizedPosKey, int>(n);
+        float invCell = 1f / Mathf.Max(0.01f, cellSize);
+
+        for (int i = 0; i < n; i++)
+        {
+            parent[i] = i;
+            Vector3 w = tr.TransformPoint(verts[i]);
+            worldVerts[i] = w;
+
+            var key = new QuantizedPosKey(
+                Mathf.RoundToInt(w.x * invCell),
+                Mathf.RoundToInt(w.y * invCell),
+                Mathf.RoundToInt(w.z * invCell));
+
+            if (buckets.TryGetValue(key, out int existingIdx))
+            {
+                UnionFindMerge(parent, existingIdx, i);
+            }
+            else
+            {
+                buckets[key] = i;
+            }
+        }
+
+        for (int t = 0; t + 2 < tris.Length; t += 3)
+        {
+            int a = tris[t];
+            int b = tris[t + 1];
+            int c = tris[t + 2];
+            if (a >= 0 && a < n && b >= 0 && b < n) UnionFindMerge(parent, a, b);
+            if (a >= 0 && a < n && c >= 0 && c < n) UnionFindMerge(parent, a, c);
+        }
+
+        var clustersByRoot = new Dictionary<int, VertexClusterData>();
+        for (int i = 0; i < n; i++)
+        {
+            int root = UnionFindRoot(parent, i);
+            if (clustersByRoot.TryGetValue(root, out VertexClusterData vc))
+            {
+                Bounds gb = vc.Bounds;
+                gb.Encapsulate(worldVerts[i]);
+                vc.Bounds = gb;
+                vc.Points.Add(worldVerts[i]);
+                clustersByRoot[root] = vc;
+            }
+            else
+            {
+                clustersByRoot[root] = new VertexClusterData
+                {
+                    Bounds = new Bounds(worldVerts[i], Vector3.zero),
+                    Points = new List<Vector3>(128) { worldVerts[i] }
+                };
+            }
+        }
+
+        foreach (var kvp in clustersByRoot)
+        {
+            result.Add(kvp.Value);
+        }
+        return result;
+    }
+
+    private static bool HasMaterialWithToken(Renderer rend, string token)
+    {
+        if (rend == null || string.IsNullOrEmpty(token))
+            return false;
+
+        Material[] mats = rend.sharedMaterials;
+        if (mats == null)
+            return false;
+
+        for (int i = 0; i < mats.Length; i++)
+        {
+            if (mats[i] != null && mats[i].name.IndexOf(token, System.StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+        }
+        return false;
+    }
+
+    private static void StripMeshColliders(GameObject go)
+    {
+        if (go == null)
+            return;
+
+        Collider[] cols = go.GetComponents<Collider>();
+        for (int i = 0; i < cols.Length; i++)
+        {
+            if (cols[i] != null)
+                Object.DestroyImmediate(cols[i]);
+        }
+    }
+
+    private static List<Bounds> SplitMeshIntoWorldClusterBounds(
+        MeshFilter mf,
+        Transform tr,
+        Bounds fallbackWorldBounds,
+        float cellSize)
+    {
+        List<VertexClusterData> clusters = SplitMeshIntoWorldVertexClusters(mf, tr, fallbackWorldBounds, cellSize);
+        var result = new List<Bounds>(clusters.Count);
+        for (int i = 0; i < clusters.Count; i++)
+            result.Add(clusters[i].Bounds);
+        return result;
+    }
+
+    private static int UnionFindRoot(int[] parent, int x)
+    {
+        while (parent[x] != x)
+        {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    }
+
+    private static void UnionFindMerge(int[] parent, int a, int b)
+    {
+        int ra = UnionFindRoot(parent, a);
+        int rb = UnionFindRoot(parent, b);
+        if (ra != rb)
+            parent[rb] = ra;
+    }
+
+    private static void CreateBoundaryBox(Transform parent, string name, int layer, Vector3 center, Vector3 size)
+    {
+        var wall = new GameObject(name);
+        wall.layer = layer;
+        wall.isStatic = true;
+        wall.transform.SetParent(parent, false);
+        wall.transform.position = center;
+
+        var box = wall.AddComponent<BoxCollider>();
+        box.size = size;
+        box.isTrigger = false;
+    }
+
+    private static void EnsurePvPWeaponInventoryAndBuyMenu(Scene targetScene, GameObject playerGo)
+    {
+        string[] orderedWeaponFiles =
+        {
+            "Weapon_AK47.asset",
+            "Weapon_M16A1.asset",
+            "Weapon_HK_MP5.asset",
+            "Weapon_FN_Five_Seven.asset",
+            "Weapon_Shotgun.asset",
+            "Weapon_Barrett_M82A1.asset"
+        };
+
+        var loadedWeapons = new List<WeaponData>();
+        WeaponData defaultStarter = null;
+        WeaponData defaultAk = null;
+        for (int i = 0; i < orderedWeaponFiles.Length; i++)
+        {
+            WeaponData wd = AssetDatabase.LoadAssetAtPath<WeaponData>(WeaponsAssetDir + "/" + orderedWeaponFiles[i]);
+            if (wd != null)
+            {
+                loadedWeapons.Add(wd);
+                if (defaultStarter == null && orderedWeaponFiles[i] == "Weapon_FN_Five_Seven.asset")
+                    defaultStarter = wd;
+                if (defaultAk == null && orderedWeaponFiles[i] == "Weapon_AK47.asset")
+                    defaultAk = wd;
+            }
+        }
+
+        if (playerGo != null && loadedWeapons.Count > 0)
+        {
+            WeaponInventory inv = playerGo.GetComponent<WeaponInventory>();
+            if (inv == null)
+                inv = playerGo.AddComponent<WeaponInventory>();
+
+            inv.availableWeapons = loadedWeapons;
+            inv.defaultWeapon = defaultStarter != null ? defaultStarter : (defaultAk != null ? defaultAk : loadedWeapons[0]);
+            inv.freeTrainingMode = false;
+            inv.currentMoney = 1000;
+            inv.enabled = true;
+            EditorUtility.SetDirty(inv);
+        }
+
+        GameObject canvasGo = FindRootByName(targetScene, "PvPHUDCanvas") ?? FindRootByName(targetScene, "TrainingCanvas");
+        if (canvasGo != null && Object.FindFirstObjectByType<BuyMenuController>(FindObjectsInactive.Include) == null)
+        {
+            GameObject buyPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(BuyMenuPrefabPath);
+            if (buyPrefab != null)
+            {
+                GameObject buyInstance = PrefabUtility.InstantiatePrefab(buyPrefab, canvasGo.transform) as GameObject;
+                if (buyInstance == null)
+                    buyInstance = Object.Instantiate(buyPrefab, canvasGo.transform);
+                buyInstance.name = "BuyMenuPanel";
+
+                var cg = buyInstance.GetComponent<CanvasGroup>();
+                if (cg != null)
+                {
+                    cg.alpha = 0f;
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
+                }
+                EditorUtility.SetDirty(buyInstance);
+            }
+            else
+            {
+                Debug.LogWarning($"[SetupPvPMultiplayerTool] Thiếu '{BuyMenuPrefabPath}'. Hãy chạy Tools/TrainingGround/Generate Weapons & Build Buy Menu trước.");
+            }
+        }
     }
 
     private static int CreateSpawnMarkersForTeam(
@@ -906,7 +1818,7 @@ public static class SetupPvPMultiplayerTool
                 {
                     if (Vector3.Angle(hits[h].normal, Vector3.up) > 25f)
                         continue;
-                    finalPos = hits[h].point + Vector3.up * 0.35f;
+                    finalPos = hits[h].point + Vector3.up * 0.04f;
                     foundFloor = true;
                     break;
                 }
@@ -921,7 +1833,7 @@ public static class SetupPvPMultiplayerTool
             marker.team = team;
             marker.spawnIndex = i;
             marker.autoSnapToGround = true;
-            marker.groundClearance = 0.35f;
+            marker.groundClearance = 0.04f;
 
             if (foundFloor)
                 valid++;
@@ -1091,14 +2003,7 @@ public static class SetupPvPMultiplayerTool
                 Object.DestroyImmediate(thuds[i]);
         }
 
-        BuyMenuController[] bms = Object.FindObjectsByType<BuyMenuController>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-        for (int i = 0; i < bms.Length; i++)
-        {
-            if (bms[i] != null)
-                Object.DestroyImmediate(bms[i].gameObject);
-        }
-
-        // Dọn các Panel UI và object của chế độ Training Ground
+        // Dọn các Panel UI và object riêng của chế độ Training Ground (giữ lại BuyMenuPanel cho PvP!)
         string[] trainingObjectNames =
         {
             "TrainingGroundArena",
@@ -1106,8 +2011,7 @@ public static class SetupPvPMultiplayerTool
             "TrainingPanel",
             "TrainingStatsPanel",
             "KeybindHintsPanel",
-            "PlacingModeBanner",
-            "BuyMenuPanel"
+            "PlacingModeBanner"
         };
 
         GameObject[] roots = map1.GetRootGameObjects();
@@ -1208,6 +2112,13 @@ public static class SetupPvPMultiplayerTool
         for (int i = 0; i < deoccluders.Length; i++)
         {
             deoccluders[i].CollideAgainst = 1 << envLayer;
+            deoccluders[i].MinimumDistanceFromTarget = 3.2f;
+            var avoid = deoccluders[i].AvoidObstacles;
+            avoid.Enabled = true;
+            avoid.CameraRadius = 0.45f;
+            avoid.Damping = 0.22f;
+            avoid.DampingWhenOccluded = 0.08f;
+            deoccluders[i].AvoidObstacles = avoid;
             EditorUtility.SetDirty(deoccluders[i]);
         }
     }

@@ -39,9 +39,11 @@ public class BuyMenuController : MonoBehaviour
     [SerializeField] private TextMeshProUGUI bulletSpeedValueText;
 
     private readonly List<BuyMenuItemCard> _spawnedCards = new List<BuyMenuItemCard>();
+    private BuyMenuItemCard _armorCard;
     private WeaponInventory _inventory;
     private GameManager _gameManager;
     private TrainingManager _trainingManager;
+    private GameClient.Networking.MatchGameplayBridge _matchBridge;
     private Shooting _shooting;
     private GetHit _playerGetHit;
     private bool _builtCards;
@@ -60,6 +62,7 @@ public class BuyMenuController : MonoBehaviour
         _inventory = FindFirstObjectByType<WeaponInventory>();
         _gameManager = FindFirstObjectByType<GameManager>();
         _trainingManager = FindFirstObjectByType<TrainingManager>();
+        _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
         _shooting = FindFirstObjectByType<Shooting>();
         _playerGetHit = _shooting != null ? _shooting.transform.root.GetComponent<GetHit>() : FindFirstObjectByType<GetHit>();
 
@@ -67,6 +70,11 @@ public class BuyMenuController : MonoBehaviour
         {
             _inventory.OnWeaponEquipped += HandleWeaponEquipped;
             _inventory.OnMoneyChanged += HandleMoneyChanged;
+        }
+        if (_matchBridge != null)
+        {
+            _matchBridge.OnEconomyUpdated += RefreshHeaderAndStates;
+            _matchBridge.OnStateUpdated += RefreshHeaderAndStates;
         }
 
         BuildColumnCardsIfNeeded();
@@ -85,13 +93,27 @@ public class BuyMenuController : MonoBehaviour
             _inventory.OnWeaponEquipped -= HandleWeaponEquipped;
             _inventory.OnMoneyChanged -= HandleMoneyChanged;
         }
+        if (_matchBridge != null)
+        {
+            _matchBridge.OnEconomyUpdated -= RefreshHeaderAndStates;
+            _matchBridge.OnStateUpdated -= RefreshHeaderAndStates;
+        }
     }
 
     private void Update()
     {
+        if (KeyBindManager.IsListeningForKey || KeyBindManager.WasCancelledThisFrame)
+            return;
+
         if (IsBuyMenuOpen)
         {
-            if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.B))
+            if ((_playerGetHit != null && _playerGetHit.IsDead) || (_matchBridge != null && _matchBridge.MatchEnded))
+            {
+                CloseBuyMenu();
+                return;
+            }
+
+            if (Input.GetKeyDown(KeyCode.Escape) || KeyBindManager.GetKeyDown(GameAction.BuyMenu))
             {
                 CloseBuyMenu();
                 return;
@@ -114,11 +136,16 @@ public class BuyMenuController : MonoBehaviour
             return;
         }
 
-        if (Input.GetKeyDown(KeyCode.B))
+        if (KeyBindManager.GetKeyDown(GameAction.BuyMenu))
         {
+            if (InMatchChatController.IsChatOpen || InMatchChatController.WasClosedThisFrame)
+                return;
+
             bool pauseOpen = _gameManager != null && _gameManager.isMenuOpen;
             bool placing = _trainingManager != null && _trainingManager.IsPlacingModeActive;
-            if (!pauseOpen && !placing)
+            bool isDead = _playerGetHit != null && _playerGetHit.IsDead;
+            bool ended = _matchBridge != null && _matchBridge.MatchEnded;
+            if (!pauseOpen && !placing && !isDead && !ended)
                 OpenBuyMenu();
         }
     }
@@ -128,6 +155,15 @@ public class BuyMenuController : MonoBehaviour
         if (_inventory == null) _inventory = FindFirstObjectByType<WeaponInventory>();
         if (_gameManager == null) _gameManager = FindFirstObjectByType<GameManager>();
         if (_shooting == null) _shooting = FindFirstObjectByType<Shooting>();
+        if (_playerGetHit == null)
+            _playerGetHit = _shooting != null ? _shooting.transform.root.GetComponent<GetHit>() : FindFirstObjectByType<GetHit>();
+        if (_matchBridge == null)
+            _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+
+        if (_playerGetHit != null && _playerGetHit.IsDead)
+            return;
+        if (_matchBridge != null && _matchBridge.MatchEnded)
+            return;
 
         BuildColumnCardsIfNeeded();
         RefreshHeaderAndStates();
@@ -188,7 +224,13 @@ public class BuyMenuController : MonoBehaviour
             if (_shooting != null)
             {
                 _shooting.SuppressFireUntilMouseRelease();
-                _shooting.canFire = !isDead;
+                bool matchLocked = _matchBridge != null &&
+                    (_matchBridge.MatchEnded ||
+                     string.Equals(_matchBridge.CurrentPhase, "Waiting", System.StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(_matchBridge.CurrentPhase, "BuyPhase", System.StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(_matchBridge.CurrentPhase, "RoundEnd", System.StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(_matchBridge.CurrentPhase, "Countdown", System.StringComparison.OrdinalIgnoreCase));
+                _shooting.canFire = !isDead && !matchLocked;
             }
         }
     }
@@ -252,9 +294,24 @@ public class BuyMenuController : MonoBehaviour
 
         cardTemplate.gameObject.SetActive(false);
 
+        bool isPvP = _inventory != null && _inventory.IsPvPMode;
+
         // Gear utility items
         if (gearColumn != null)
         {
+            _armorCard = CreateGearCard(gearColumn, $"${WeaponInventory.ArmorPrice:N0}", "Tactical Armor", "+50 AP • Giảm 35% sát thương (Có thể bể)", () =>
+            {
+                if (_inventory != null && _inventory.TryBuyArmor(out string feedback))
+                {
+                    if (statusText != null) statusText.text = feedback;
+                }
+                else if (statusText != null)
+                {
+                    statusText.text = "Không thể mua Giáp lúc này.";
+                }
+                RefreshHeaderAndStates();
+            });
+
             CreateGearCard(gearColumn, "FREE", "Refill Ammo", "Nạp đầy đạn & băng hiện tại", () =>
             {
                 if (_inventory != null) _inventory.RefillAmmo();
@@ -262,19 +319,22 @@ public class BuyMenuController : MonoBehaviour
                 CloseBuyMenu();
             });
 
-            CreateGearCard(gearColumn, "FREE", "Full Heal", "Hồi đầy 100% HP ngay lập tức", () =>
+            if (!isPvP)
             {
-                if (_inventory != null) _inventory.FullHeal();
-                if (statusText != null) statusText.text = "Đã hồi đầy máu!";
-                CloseBuyMenu();
-            });
+                CreateGearCard(gearColumn, "FREE", "Full Heal", "Hồi đầy 100% HP ngay lập tức", () =>
+                {
+                    if (_inventory != null) _inventory.FullHeal();
+                    if (statusText != null) statusText.text = "Đã hồi đầy máu!";
+                    CloseBuyMenu();
+                });
 
-            CreateGearCard(gearColumn, "$16,000", "Reset Economy", "Cấp lại $16,000 ngân sách", () =>
-            {
-                if (_inventory != null) _inventory.RefillMoney(16000);
-                RefreshHeaderAndStates();
-                if (statusText != null) statusText.text = "Đã đặt lại $16,000.";
-            });
+                CreateGearCard(gearColumn, "$16,000", "Reset Economy", "Cấp lại $16,000 ngân sách", () =>
+                {
+                    if (_inventory != null) _inventory.RefillMoney(16000);
+                    RefreshHeaderAndStates();
+                    if (statusText != null) statusText.text = "Đã đặt lại $16,000.";
+                });
+            }
         }
 
         if (_inventory == null || _inventory.availableWeapons == null) return;
@@ -301,15 +361,18 @@ public class BuyMenuController : MonoBehaviour
             card.SetupWeapon(w, this);
             _spawnedCards.Add(card);
         }
+
+        GameAudioManager.BindButtonsInHierarchy(gameObject);
     }
 
-    private void CreateGearCard(Transform parentCol, string price, string title, string subtitle, System.Action onClick)
+    private BuyMenuItemCard CreateGearCard(Transform parentCol, string price, string title, string subtitle, System.Action onClick)
     {
         BuyMenuItemCard card = Instantiate(cardTemplate, parentCol);
         card.name = $"Gear_{title.Replace(" ", "")}";
         card.gameObject.SetActive(true);
         card.SetupGear(price, title, subtitle, onClick, this);
         _spawnedCards.Add(card);
+        return card;
     }
 
     private void RefreshHeaderAndStates()
@@ -319,14 +382,58 @@ public class BuyMenuController : MonoBehaviour
         if (moneyText != null)
             moneyText.text = $"${_inventory.CurrentMoney:N0}";
 
+        bool isPvP = _inventory.IsPvPMode;
         if (modeBadgeText != null)
-            modeBadgeText.text = _inventory.freeTrainingMode ? "TRAINING FREE-BUY" : "ECONOMY MODE";
+        {
+            if (isPvP)
+            {
+                string buyState = _inventory.CanOpenPvPBuyWindow() ? "BUY OPEN" : "BUY CLOSED";
+                string streakSuffix = string.Empty;
+                if (_matchBridge != null)
+                {
+                    if (_matchBridge.LocalWinStreak >= 2)
+                        streakSuffix = $" • WIN STREAK x{_matchBridge.LocalWinStreak}";
+                    else if (_matchBridge.LocalLossStreak >= 2)
+                        streakSuffix = $" • LOSS BONUS x{_matchBridge.LocalLossStreak}";
+                }
+                modeBadgeText.text = $"R{(_matchBridge != null ? Mathf.Max(1, _matchBridge.CurrentRound) : 1)} • {buyState}{streakSuffix}";
+            }
+            else
+            {
+                modeBadgeText.text = _inventory.freeTrainingMode ? "TRAINING FREE-BUY" : "ECONOMY MODE";
+            }
+        }
+
+        if (_armorCard != null)
+        {
+            int curArmor = _inventory.CurrentArmor;
+            int cost = _inventory.GetArmorPurchaseCost();
+            string priceLbl = curArmor >= WeaponInventory.MaxArmor
+                ? "FULL"
+                : ((!isPvP && _inventory.freeTrainingMode) ? "FREE" : $"${cost:N0}");
+            string sub = curArmor >= WeaponInventory.MaxArmor
+                ? $"Đang có {curArmor}/{WeaponInventory.MaxArmor} AP • Giảm 35% ST"
+                : $"+50 AP (Hiện tại: {curArmor}/50) • Giảm 35% ST";
+            _armorCard.UpdateGearState(priceLbl, sub, curArmor >= WeaponInventory.MaxArmor);
+        }
 
         for (int i = 0; i < _spawnedCards.Count; i++)
         {
             BuyMenuItemCard card = _spawnedCards[i];
             if (card != null && card.WeaponData != null)
-                card.SetEquippedState(card.WeaponData == _inventory.CurrentWeapon);
+            {
+                bool equipped = card.WeaponData == _inventory.CurrentWeapon;
+                if (isPvP || !_inventory.freeTrainingMode)
+                {
+                    bool owned = _inventory.IsWeaponOwned(card.WeaponData);
+                    bool canAfford = _inventory.CurrentMoney >= card.WeaponData.price;
+                    card.SetWeaponEconomyState(equipped, owned, canAfford);
+                }
+                else
+                {
+                    card.SetEquippedState(equipped);
+                }
+            }
         }
     }
 

@@ -920,7 +920,7 @@ GameObject:
   m_Component:
   - component: {fileID: 3396688038407352283}
   - component: {fileID: 9004645237306213602}
-  - component: {fileID: 8780686494913700899}
+  - component: {fileID: 2228122889371324312}
   - component: {fileID: 5635413945732695370}
   m_Layer: 0
   m_Name: RemotePlayer
@@ -971,27 +971,33 @@ CapsuleCollider:
   m_Height: 2.4
   m_Direction: 1
   m_Center: {x: 0, y: 1.2, z: 0}
---- !u!114 &8780686494913700899
-MonoBehaviour:
+--- !u!54 &2228122889371324312
+Rigidbody:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 6925208205310880276}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 2b47b18e7eac2dc428b528b9a7c8e7f7, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::ThirdPersonAimZoom
-  aimKey: 324
-  zoomInSpeed: 12
-  zoomOutSpeed: 10
-  spreadIncreaseSpeed: 14
-  recoilSpreadDecayMultiplier: 1
-  sprintCameraSwayAmpX: 0.08
-  sprintCameraSwayAmpY: 0.06
-  sprintCameraSwayFreq: 10.5
-  targetCamera: {fileID: 0}
+  serializedVersion: 5
+  m_Mass: 1
+  m_LinearDamping: 0
+  m_AngularDamping: 0.05
+  m_CenterOfMass: {x: 0, y: 0, z: 0}
+  m_InertiaTensor: {x: 1, y: 1, z: 1}
+  m_InertiaRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ImplicitCom: 1
+  m_ImplicitTensor: 1
+  m_UseGravity: 0
+  m_IsKinematic: 1
+  m_Interpolate: 0
+  m_Constraints: 112
+  m_CollisionDetection: 0
 --- !u!114 &5635413945732695370
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1009,6 +1015,8 @@ MonoBehaviour:
   team: Solo
   maxHp: 100
   currentHp: 100
+  maxArmor: 50
+  currentArmor: 0
   isDead: 0
   createOverheadHud: 1
   hudLocalHeight: 2.65

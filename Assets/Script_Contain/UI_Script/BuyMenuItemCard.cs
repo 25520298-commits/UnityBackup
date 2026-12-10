@@ -67,6 +67,35 @@ public class BuyMenuItemCard : MonoBehaviour,
         RefreshVisual();
     }
 
+    public void UpdateGearState(string priceLabel, string subtitle, bool highlighted)
+    {
+        _isEquipped = highlighted;
+        if (priceText != null && priceLabel != null)
+            priceText.text = priceLabel;
+        if (subtitleText != null && subtitle != null)
+            subtitleText.text = subtitle;
+        RefreshVisual();
+    }
+
+    public void SetWeaponEconomyState(bool equipped, bool owned, bool canAfford)
+    {
+        _isEquipped = equipped;
+        if (_weaponData != null && priceText != null)
+        {
+            if (equipped)
+                priceText.text = "EQUIPPED";
+            else if (owned)
+                priceText.text = "OWNED";
+            else
+                priceText.text = $"${_weaponData.price:N0}";
+        }
+
+        RefreshVisual();
+
+        if (priceText != null && !equipped && !owned && !canAfford)
+            priceText.color = new Color(0.973f, 0.443f, 0.443f, 1f);
+    }
+
     public void OnPointerEnter(PointerEventData eventData)
     {
         _isHovered = true;

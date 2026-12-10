@@ -5,7 +5,7 @@ using UnityEngine;
 
 public class Bullet : MonoBehaviour
 {
-    public float speed = 180f;
+    public float speed = 260f;
     public float lifetime = 6f;
 
     [Tooltip("Sát thương viên đạn này gây ra")]
@@ -37,12 +37,14 @@ public class Bullet : MonoBehaviour
 
     private Vector3 _prevPos;
     private Vector3 _travelDir;
+    private int _mapBoundaryLayer = -1;
     private static Material _cachedTrailMat;
     private static Material _cachedImpactMat;
 
     void Start()
     {
-        speed = Mathf.Max(speed, 160f);
+        _mapBoundaryLayer = LayerMask.NameToLayer("MapBoundary");
+        speed = Mathf.Max(speed, 220f);
         _travelDir = transform.forward;
         transform.rotation = transform.rotation * Quaternion.Euler(modelRotationOffset);
 
@@ -94,6 +96,9 @@ public class Bullet : MonoBehaviour
                         continue;
 
                     if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet"))
+                        continue;
+
+                    if (_mapBoundaryLayer >= 0 && col.gameObject.layer == _mapBoundaryLayer)
                         continue;
 
                     EnemyController enemy = col.GetComponentInParent<EnemyController>();
@@ -164,6 +169,8 @@ public class Bullet : MonoBehaviour
             if (ownerRoot != null && (col.transform == ownerRoot || col.transform.IsChildOf(ownerRoot)))
                 continue;
             if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet"))
+                continue;
+            if (_mapBoundaryLayer >= 0 && col.gameObject.layer == _mapBoundaryLayer)
                 continue;
 
             EnemyController enemy = col.GetComponentInParent<EnemyController>();

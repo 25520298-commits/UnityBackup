@@ -41,6 +41,7 @@ public class ThirdPersonAimZoom : MonoBehaviour
     private CinemachineCamera _vcam;
     private CinemachineOrbitalFollow _orbitalFollow;
     private CinemachineRotationComposer _rotationComposer;
+    private CinemachineDeoccluder _deoccluder;
 
     private bool _hasCameraBaseline;
     private float _baseFov = 60f;
@@ -53,14 +54,25 @@ public class ThirdPersonAimZoom : MonoBehaviour
     private float _recoilSpread;
     private float _sprintSwayBlend;
     private float _sprintSwayTime;
+    private float _ladderCamBlend;
 
     private void Awake()
     {
+        if (GetComponent<RemotePlayerIdentity>() != null || GetComponent<Controller>() == null)
+        {
+            enabled = false;
+            return;
+        }
         CacheComponents();
     }
 
     private void Start()
     {
+        if (GetComponent<RemotePlayerIdentity>() != null || GetComponent<Controller>() == null)
+        {
+            enabled = false;
+            return;
+        }
         CacheComponents();
         TryBindCinemachineCamera();
         ResetInstability();
@@ -127,6 +139,23 @@ public class ThirdPersonAimZoom : MonoBehaviour
 
         _orbitalFollow = _vcam.GetComponent<CinemachineOrbitalFollow>();
         _rotationComposer = _vcam.GetComponent<CinemachineRotationComposer>();
+        _deoccluder = _vcam.GetComponent<CinemachineDeoccluder>();
+
+        if (_deoccluder != null)
+        {
+            int envLayer = LayerMask.NameToLayer("Environment");
+            if (envLayer >= 0)
+            {
+                _deoccluder.CollideAgainst = 1 << envLayer;
+            }
+            _deoccluder.MinimumDistanceFromTarget = Mathf.Max(_deoccluder.MinimumDistanceFromTarget, 3.2f);
+            var avoid = _deoccluder.AvoidObstacles;
+            avoid.Enabled = true;
+            avoid.CameraRadius = 0.45f;
+            avoid.Damping = 0.22f;
+            avoid.DampingWhenOccluded = 0.08f;
+            _deoccluder.AvoidObstacles = avoid;
+        }
 
         _baseFov = Mathf.Max(20f, _vcam.Lens.FieldOfView);
 
@@ -167,7 +196,7 @@ public class ThirdPersonAimZoom : MonoBehaviour
         float aimMoveMult = w != null ? Mathf.Clamp(w.aimMoveSpeedMultiplier, 0.35f, 1.0f) : 0.65f;
 
         bool blocked = IsInputOrStateBlocked();
-        bool wantsAim = !blocked && Input.GetKey(aimKey);
+        bool wantsAim = !blocked && KeyBindManager.GetKey(GameAction.Aim);
         IsAiming = wantsAim;
 
         float blendSpeed = IsAiming ? zoomInSpeed : zoomOutSpeed;
@@ -183,6 +212,9 @@ public class ThirdPersonAimZoom : MonoBehaviour
             float effectiveAimSens = Mathf.Min(aimSensMult, Mathf.Lerp(aimSensMult, autoRatio, 0.35f));
             GameSettingsManager.Instance.SetAimSensitivityScale(Mathf.Lerp(1f, effectiveAimSens, AimBlend));
         }
+
+        bool climbing = !blocked && _controller != null && _controller.IsClimbingLadder;
+        _ladderCamBlend = Mathf.MoveTowards(_ladderCamBlend, climbing ? 1f : 0f, dt * 6f);
 
         UpdateAimInstability(dt, w, blocked);
     }
@@ -206,8 +238,10 @@ public class ThirdPersonAimZoom : MonoBehaviour
         _vcam.Lens = lens;
 
         // 2. Pull camera closer & lift slightly vertically while keeping X = 0 centered
-        float activeDistMult = Mathf.Lerp(1f, distMult, AimBlend);
-        float verticalLiftWorld = vertAdd * charScale * AimBlend;
+        float ladderDistMult = Mathf.Lerp(1f, 0.48f, _ladderCamBlend);
+        float activeDistMult = Mathf.Lerp(1f, distMult, AimBlend) * ladderDistMult;
+        float ladderLiftWorld = 1.6f * _ladderCamBlend;
+        float verticalLiftWorld = vertAdd * charScale * AimBlend + ladderLiftWorld;
 
         if (_orbitalFollow != null)
         {
@@ -340,6 +374,7 @@ public class ThirdPersonAimZoom : MonoBehaviour
     private bool IsInputOrStateBlocked()
     {
         if (_gameManager != null && _gameManager.IsGameplayPaused) return true;
+        if (KeyBindManager.IsListeningForKey || KeyBindManager.WasCancelledThisFrame) return true;
         if (BuyMenuController.IsBuyMenuOpen || InMatchChatController.IsChatOpen || InMatchChatController.WasClosedThisFrame) return true;
         if (_trainingManager != null && _trainingManager.IsPlacingModeActive) return true;
         if (_getHit != null && _getHit.IsDead) return true;

@@ -105,6 +105,40 @@ public static class ApplyTrainingGroundUI
         VerifyTrainingGroundInternal();
     }
 
+    internal static GameObject EnsureSettingsMenuPrefabUpToDate()
+    {
+        GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(SettingsPrefabPath);
+        bool needsRebuild = prefab == null;
+
+        if (!needsRebuild)
+        {
+            SettingsMenuController ctrl = prefab.GetComponent<SettingsMenuController>();
+            if (ctrl == null)
+            {
+                needsRebuild = true;
+            }
+            else
+            {
+                var so = new SerializedObject(ctrl);
+                SerializedProperty kbTabProp = so.FindProperty("keybindsTabButton");
+                SerializedProperty kbContainerProp = so.FindProperty("keybindRowsContainer");
+                if (kbTabProp == null || kbTabProp.objectReferenceValue == null ||
+                    kbContainerProp == null || kbContainerProp.objectReferenceValue == null)
+                {
+                    needsRebuild = true;
+                }
+            }
+        }
+
+        if (needsRebuild)
+        {
+            HudAssets assets = PrepareAssets();
+            prefab = BuildSettingsMenuPrefabInternal(assets);
+        }
+
+        return prefab;
+    }
+
     // ==================== ASSET PREPARATION ====================
 
     private static HudAssets PrepareAssets()
@@ -256,13 +290,15 @@ public static class ApplyTrainingGroundUI
             CreateText("HeaderTitle", modalRect, "SETTINGS", assets.fontBold, 28f, FontStyles.Bold,
                 8f, TextAlignmentOptions.Center, ColTextPrimary, new Vector2(0f, 272f), new Vector2(500f, 44f));
 
-            // Tab Bar
-            Button controlsTabBtn = CreateTabButton(modalRect, "ControlsTabButton", "CONTROLS", assets, new Vector2(-240f, 214f));
-            Button audioTabBtn = CreateTabButton(modalRect, "AudioTabButton", "AUDIO", assets, new Vector2(0f, 214f));
-            Button videoTabBtn = CreateTabButton(modalRect, "VideoTabButton", "VIDEO", assets, new Vector2(240f, 214f));
+            // Tab Bar (4 tabs: CONTROLS | KEYBINDS | AUDIO | VIDEO)
+            Button controlsTabBtn = CreateTabButton(modalRect, "ControlsTabButton", "CONTROLS", assets, new Vector2(-288f, 214f), 178f);
+            Button keybindsTabBtn = CreateTabButton(modalRect, "KeybindsTabButton", "KEYBINDS", assets, new Vector2(-96f, 214f), 178f);
+            Button audioTabBtn = CreateTabButton(modalRect, "AudioTabButton", "AUDIO", assets, new Vector2(96f, 214f), 178f);
+            Button videoTabBtn = CreateTabButton(modalRect, "VideoTabButton", "VIDEO", assets, new Vector2(288f, 214f), 178f);
 
-            // Content Area (3 Tab Panels)
+            // Content Area (4 Tab Panels)
             RectTransform controlsTab = CreateTabContent(modalRect, "ControlsTabContent", active: true);
+            RectTransform keybindsTab = CreateTabContent(modalRect, "KeybindsTabContent", active: false);
             RectTransform audioTab = CreateTabContent(modalRect, "AudioTabContent", active: false);
             RectTransform videoTab = CreateTabContent(modalRect, "VideoTabContent", active: false);
 
@@ -299,6 +335,58 @@ public static class ApplyTrainingGroundUI
             Button clearBotsBtn = CreateStyledButton(tsRect, "ClearBotsButton", "Xóa Bot (X)", assets.pillSolidSoft,
                 250f, 52f, assets, new Vector2(145f, -86f), new Color(1f, 1f, 1f, 0.85f), new Color(0.91f, 0.42f, 0.42f, 1f), ColButtonPressed);
 
+            // --- Keybinds Tab ---
+            var kbScrollGo = new GameObject("KeybindsScroll", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(ScrollRect));
+            kbScrollGo.transform.SetParent(keybindsTab, false);
+            var kbScrollRectTf = kbScrollGo.GetComponent<RectTransform>();
+            kbScrollRectTf.anchoredPosition = new Vector2(0f, 28f);
+            kbScrollRectTf.sizeDelta = new Vector2(800f, 294f);
+            var kbScrollBg = kbScrollGo.GetComponent<Image>();
+            kbScrollBg.color = new Color(0.05f, 0.03f, 0.02f, 0.30f);
+
+            var kbVpGo = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
+            kbVpGo.transform.SetParent(kbScrollRectTf, false);
+            var kbVpRect = kbVpGo.GetComponent<RectTransform>();
+            StretchFull(kbVpRect, 6f, 6f);
+
+            var kbContentGo = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+            kbContentGo.transform.SetParent(kbVpRect, false);
+            var kbContentRect = kbContentGo.GetComponent<RectTransform>();
+            kbContentRect.anchorMin = new Vector2(0f, 1f);
+            kbContentRect.anchorMax = new Vector2(1f, 1f);
+            kbContentRect.pivot = new Vector2(0.5f, 1f);
+            kbContentRect.anchoredPosition = Vector2.zero;
+            kbContentRect.sizeDelta = new Vector2(0f, 0f);
+
+            var kbVlg = kbContentGo.GetComponent<VerticalLayoutGroup>();
+            kbVlg.spacing = 6f;
+            kbVlg.padding = new RectOffset(4, 4, 4, 4);
+            kbVlg.childAlignment = TextAnchor.UpperCenter;
+            kbVlg.childControlWidth = true;
+            kbVlg.childControlHeight = false;
+            kbVlg.childForceExpandWidth = true;
+            kbVlg.childForceExpandHeight = false;
+
+            var kbCsf = kbContentGo.GetComponent<ContentSizeFitter>();
+            kbCsf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            kbCsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            var kbScroll = kbScrollGo.GetComponent<ScrollRect>();
+            kbScroll.content = kbContentRect;
+            kbScroll.viewport = kbVpRect;
+            kbScroll.horizontal = false;
+            kbScroll.vertical = true;
+            kbScroll.movementType = ScrollRect.MovementType.Clamped;
+            kbScroll.scrollSensitivity = 26f;
+
+            TextMeshProUGUI keybindFeedbackText = CreateText("KeybindFeedbackText", keybindsTab,
+                "Nhấn vào ô phím bất kỳ để đổi • Nhấn ESC để hủy", assets.fontMedium,
+                15f, FontStyles.Normal, 0f, TextAlignmentOptions.Left, ColCoral,
+                new Vector2(-120f, -150f), new Vector2(540f, 34f));
+
+            Button resetKeybindsBtn = CreateStyledButton(keybindsTab, "ResetKeybindsButton", "Đặt lại phím", assets.pillSolidSoft,
+                215f, 44f, assets, new Vector2(285f, -150f), new Color(1f, 1f, 1f, 0.86f), ColButtonHover, ColButtonPressed, 16f);
+
             // --- Audio Tab ---
             Slider masterSlider = CreateLabeledSlider(audioTab, "MasterVolumeRow", "Âm lượng tổng (Master)",
                 0f, 1f, 1f, "100%", assets, yOffset: 110f, out TextMeshProUGUI masterValueText);
@@ -333,11 +421,18 @@ public static class ApplyTrainingGroundUI
             var ctrl = root.GetComponent<SettingsMenuController>();
             var so = new SerializedObject(ctrl);
             so.FindProperty("controlsTabButton").objectReferenceValue = controlsTabBtn;
+            so.FindProperty("keybindsTabButton").objectReferenceValue = keybindsTabBtn;
             so.FindProperty("audioTabButton").objectReferenceValue = audioTabBtn;
             so.FindProperty("videoTabButton").objectReferenceValue = videoTabBtn;
             so.FindProperty("controlsTabContent").objectReferenceValue = controlsTab.gameObject;
+            so.FindProperty("keybindsTabContent").objectReferenceValue = keybindsTab.gameObject;
             so.FindProperty("audioTabContent").objectReferenceValue = audioTab.gameObject;
             so.FindProperty("videoTabContent").objectReferenceValue = videoTab.gameObject;
+
+            so.FindProperty("keybindRowsContainer").objectReferenceValue = kbContentRect;
+            so.FindProperty("keybindFeedbackText").objectReferenceValue = keybindFeedbackText;
+            so.FindProperty("resetKeybindsButton").objectReferenceValue = resetKeybindsBtn;
+            so.FindProperty("keybindFontAsset").objectReferenceValue = assets.fontMedium;
 
             so.FindProperty("sensitivitySlider").objectReferenceValue = sensitivitySlider;
             so.FindProperty("sensitivityValueText").objectReferenceValue = sensitivityValueText;
@@ -721,13 +816,13 @@ public static class ApplyTrainingGroundUI
         return rect;
     }
 
-    private static Button CreateTabButton(RectTransform parent, string name, string label, HudAssets assets, Vector2 pos)
+    private static Button CreateTabButton(RectTransform parent, string name, string label, HudAssets assets, Vector2 pos, float width = 210f)
     {
         var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button), typeof(UIButtonHoverEffect));
         go.transform.SetParent(parent, false);
         var rect = go.GetComponent<RectTransform>();
         rect.anchoredPosition = pos;
-        rect.sizeDelta = new Vector2(210f, 44f);
+        rect.sizeDelta = new Vector2(width, 44f);
 
         var img = go.GetComponent<Image>();
         img.sprite = assets.pillSolidSoft;
@@ -739,8 +834,8 @@ public static class ApplyTrainingGroundUI
         btn.transition = Selectable.Transition.None;
         btn.targetGraphic = img;
 
-        CreateText("Label", rect, label, assets.fontBold, 16f, FontStyles.Bold,
-            2.5f, TextAlignmentOptions.Center, ColTextPrimary, Vector2.zero, new Vector2(190f, 36f));
+        CreateText("Label", rect, label, assets.fontBold, 15f, FontStyles.Bold,
+            2.0f, TextAlignmentOptions.Center, ColTextPrimary, Vector2.zero, new Vector2(width - 16f, 36f));
 
         // Hover scale only; SettingsMenuController drives active tab background & text colors
         var eff = go.GetComponent<UIButtonHoverEffect>();
@@ -1058,8 +1153,9 @@ public static class ApplyTrainingGroundUI
         issues += CheckRequiredFields<TrainingHUDController>("TrainingHUDController", new[] { "hitmarkerGroup", "hitmarkerImage", "timerText", "killsText", "shotsHitsText", "accuracyText", "resetStatsButton", "hintsPanelRoot", "placingModeBanner" });
         issues += CheckRequiredFields<SettingsMenuController>("SettingsMenuController", new[]
         {
-            "controlsTabButton", "audioTabButton", "videoTabButton",
-            "controlsTabContent", "audioTabContent", "videoTabContent",
+            "controlsTabButton", "keybindsTabButton", "audioTabButton", "videoTabButton",
+            "controlsTabContent", "keybindsTabContent", "audioTabContent", "videoTabContent",
+            "keybindRowsContainer", "keybindFeedbackText", "resetKeybindsButton",
             "sensitivitySlider", "sensitivityValueText", "invertYToggle",
             "trainingSectionRoot", "moveBotsToggle", "shootBotsToggle", "spawnBotButton", "clearBotsButton",
             "masterSlider", "masterValueText", "sfxSlider", "sfxValueText", "bgmSlider", "bgmValueText",

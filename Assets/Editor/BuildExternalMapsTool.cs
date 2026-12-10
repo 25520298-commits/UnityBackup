@@ -38,7 +38,7 @@ public static class BuildExternalMapsTool
         label = "Desert Arena",
         gltfPath = DesertGltfPath,
         targetScenePath = DesertScenePath,
-        uniformScale = 6.0f
+        uniformScale = 10.5f
     };
 
     private static MapSpec CsDeathmatchSpec => new MapSpec
@@ -46,7 +46,7 @@ public static class BuildExternalMapsTool
         label = "CS Deathmatch Minecraft",
         gltfPath = CsGltfPath,
         targetScenePath = CsScenePath,
-        uniformScale = 1.6f
+        uniformScale = 2.4f
     };
 
     [MenuItem("Tools/Maps/Setup Both Maps (Desert Arena + CS Deathmatch)", priority = 10)]

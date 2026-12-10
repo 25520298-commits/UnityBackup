@@ -18,7 +18,7 @@ public class SpawnPointMarker : MonoBehaviour
 
     [Header("Floor Snap & Preview")]
     public bool autoSnapToGround = true;
-    public float groundClearance = 0.35f;
+    public float groundClearance = 0.04f;
     public float gizmoRadius = 1.15f;
 
     private void OnDrawGizmos()

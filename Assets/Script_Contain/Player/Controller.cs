@@ -17,8 +17,8 @@ public class Controller : MonoBehaviour
     [Header("Gravity & Stairs")]
     public float customGravity = 45f;
     public float maxFallSpeed = 80f;
-    public float maxSlopeAngle = 55f;
-    public float groundCheckExtraDistance = 0.65f;
+    public float maxSlopeAngle = 50f;
+    public float groundCheckExtraDistance = 0.25f;
     public float slopeStickVelocity = -4f;
 
     [Header("Jump Settings")]
@@ -29,6 +29,13 @@ public class Controller : MonoBehaviour
     public float fallGravityMultiplier = 1.35f;
     public float jumpUngroundedDuration = 0.15f;
     [Range(0.2f, 1f)] public float airControlMultiplier = 0.85f;
+
+    [Header("Stairs & Ladders")]
+    public float maxStepHeight = 0.65f;
+    public float stepClimbSpeed = 24f;
+    public float ladderClimbSpeed = 16f;
+    [Tooltip("Chỉ bật nếu scene không được dựng sẵn LadderZone từ Editor Tool")]
+    public bool autoSetupRuntimeLadders = false;
 
     [Header("Camera Reference")]
     public Transform cameraTransform;
@@ -41,9 +48,14 @@ public class Controller : MonoBehaviour
     private float _jumpBufferTimer;
     private float _jumpUngroundedTimer;
     private bool _wasGrounded;
+    private LadderZone _activeLadder;
+    private bool _isClimbingLadder;
+    private float _ladderRegrabCooldown;
+    private int _mapBoundaryLayer = -1;
 
     public bool IsRunning { get; private set; }
     public bool IsGrounded { get; private set; }
+    public bool IsClimbingLadder => _isClimbingLadder;
     public bool IsJumping => !IsGrounded && rb != null && rb.linearVelocity.y > 0.1f;
     public float HorizontalSpeed { get; private set; }
     public bool IsSprinting => IsRunning;
@@ -62,6 +74,12 @@ public class Controller : MonoBehaviour
 
     void Start()
     {
+        if (GetComponent<RemotePlayerIdentity>() != null)
+        {
+            enabled = false;
+            return;
+        }
+
         rb = GetComponent<Rigidbody>();
         rootCollider = GetComponent<Collider>();
         gameManager = FindFirstObjectByType<GameManager>();
@@ -74,11 +92,87 @@ public class Controller : MonoBehaviour
 
         // Khóa cứng xoay X/Y/Z vật lý để va chạm collider không tạo torque làm nhân vật tự quay vòng
         rb.constraints = RigidbodyConstraints.FreezeRotation;
-        rb.useGravity = false;
+        rb.useGravity = true;
+
+        _mapBoundaryLayer = LayerMask.NameToLayer("MapBoundary");
+        if (rootCollider is CapsuleCollider cap && cap.radius >= 0.48f)
+        {
+            cap.radius = 0.42f;
+        }
+        ApplyZeroFrictionMaterial();
+        IgnoreOwnChildColliders();
+        if (autoSetupRuntimeLadders && FindObjectsByType<LadderZone>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length == 0)
+        {
+            LadderZone.AutoSetupSceneLadders();
+            LadderZone.AutoSetupSmoothStairRamps();
+        }
 
         if (cameraTransform == null && Camera.main != null)
         {
             cameraTransform = Camera.main.transform;
+        }
+    }
+
+    private void OnDisable()
+    {
+        _isClimbingLadder = false;
+        _activeLadder = null;
+        if (rb != null)
+            rb.useGravity = true;
+    }
+
+    private void IgnoreOwnChildColliders()
+    {
+        if (rootCollider == null) return;
+        Collider[] allCols = GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < allCols.Length; i++)
+        {
+            Collider c = allCols[i];
+            if (c != null && c != rootCollider)
+                Physics.IgnoreCollision(rootCollider, c, true);
+        }
+    }
+
+    private void ApplyZeroFrictionMaterial()
+    {
+        if (rootCollider == null) return;
+        var zeroFriction = new PhysicsMaterial("PlayerZeroFriction")
+        {
+            dynamicFriction = 0f,
+            staticFriction = 0f,
+            bounciness = 0f,
+            frictionCombine = PhysicsMaterialCombine.Minimum,
+            bounceCombine = PhysicsMaterialCombine.Minimum
+        };
+        rootCollider.material = zeroFriction;
+    }
+
+    private void OnTriggerEnter(Collider other)
+    {
+        if (other == null) return;
+        LadderZone zone = other.GetComponent<LadderZone>();
+        if (zone != null)
+            _activeLadder = zone;
+    }
+
+    private void OnTriggerStay(Collider other)
+    {
+        if (_activeLadder != null || other == null) return;
+        LadderZone zone = other.GetComponent<LadderZone>();
+        if (zone != null)
+            _activeLadder = zone;
+    }
+
+    private void OnTriggerExit(Collider other)
+    {
+        if (other == null || _activeLadder == null) return;
+        LadderZone zone = other.GetComponent<LadderZone>();
+        if (zone != null && zone == _activeLadder)
+        {
+            _activeLadder = null;
+            _isClimbingLadder = false;
+            if (rb != null)
+                rb.useGravity = true;
         }
     }
 
@@ -88,6 +182,8 @@ public class Controller : MonoBehaviour
                BuyMenuController.IsBuyMenuOpen ||
                InMatchChatController.IsChatOpen ||
                InMatchChatController.WasClosedThisFrame ||
+               KeyBindManager.IsListeningForKey ||
+               KeyBindManager.WasCancelledThisFrame ||
                (trainingManager != null && trainingManager.IsPlacingModeActive) ||
                (getHit != null && getHit.IsDead);
     }
@@ -103,7 +199,7 @@ public class Controller : MonoBehaviour
         if (_jumpBufferTimer > 0f)
             _jumpBufferTimer -= Time.deltaTime;
 
-        if (Input.GetKeyDown(jumpKey))
+        if (KeyBindManager.GetKeyDown(GameAction.Jump))
             _jumpBufferTimer = jumpBufferTime;
     }
 
@@ -119,6 +215,8 @@ public class Controller : MonoBehaviour
 
         if (_jumpUngroundedTimer > 0f)
             _jumpUngroundedTimer -= Time.fixedDeltaTime;
+        if (_ladderRegrabCooldown > 0f)
+            _ladderRegrabCooldown -= Time.fixedDeltaTime;
 
         rb.angularVelocity = Vector3.zero;
         bool rawGrounded = CheckGrounded(out Vector3 groundNormal);
@@ -136,45 +234,171 @@ public class Controller : MonoBehaviour
 
         if (pausedOrDead)
         {
+            _isClimbingLadder = false;
+            rb.useGravity = true;
             IsRunning = false;
             HorizontalSpeed = 0f;
             NormalizedMoveSpeed = 0f;
             _jumpBufferTimer = 0f;
             float grav = rb.linearVelocity.y < 0f ? customGravity * fallGravityMultiplier : customGravity;
+            float extraGrav = Mathf.Max(0f, grav - Mathf.Abs(Physics.gravity.y));
             float menuVy = grounded
-                ? 0f
-                : Mathf.Max(rb.linearVelocity.y - grav * Time.fixedDeltaTime, -maxFallSpeed);
+                ? Mathf.Min(rb.linearVelocity.y, 0f)
+                : Mathf.Max(rb.linearVelocity.y - extraGrav * Time.fixedDeltaTime, -maxFallSpeed);
             rb.linearVelocity = new Vector3(0f, menuVy, 0f);
             rb.angularVelocity = Vector3.zero;
             _wasGrounded = grounded;
             return;
         }
 
-        float h = Input.GetAxisRaw("Horizontal");
-        float v = Input.GetAxisRaw("Vertical");
+        KeyBindManager.GetMoveAxes(out float h, out float v);
 
-        Vector3 camForward = cameraTransform.forward;
-        Vector3 camRight = cameraTransform.right;
-        camForward.y = 0f;
-        camRight.y = 0f;
-        camForward.Normalize();
-        camRight.Normalize();
+        GetPlanarCameraAxes(out Vector3 camForward, out Vector3 camRight);
 
-        // Hướng di chuyển dựa trên Camera
-        Vector3 moveDirection = (camForward * v + camRight * h).normalized;
+        // Hướng di chuyển phẳng trên mặt XZ (y = 0) bất kể góc pitch camera
+        Vector3 moveDirection = camForward * v + camRight * h;
+        moveDirection.y = 0f;
+        if (moveDirection.sqrMagnitude > 0.0001f)
+            moveDirection.Normalize();
 
         // Tương tác Sprint <-> Aim: ưu tiên ngắm (tắt sprint và hạ tốc độ theo aimMoveSpeedMultiplier)
         bool hasMoveInput = moveDirection.sqrMagnitude > 0.01f;
-        IsRunning = !IsAiming && Input.GetKey(KeyCode.LeftShift) && hasMoveInput;
+        IsRunning = !IsAiming && KeyBindManager.GetKey(GameAction.Sprint) && hasMoveInput;
 
         float currentSpeed = IsAiming
             ? walkSpeed * CurrentAimMoveSpeedMultiplier
             : (IsRunning ? runSpeed : walkSpeed);
 
+        Bounds bodyBounds = rootCollider != null
+            ? rootCollider.bounds
+            : new Bounds(transform.position, Vector3.one * 2f);
+
+        // Xử lý leo thang dọc (LadderZone)
+        if (_activeLadder != null)
+        {
+            Collider ladderCol = _activeLadder.GetComponent<Collider>();
+            if (ladderCol == null || !ladderCol.bounds.Intersects(new Bounds(bodyBounds.center, bodyBounds.size + Vector3.one * 0.8f)))
+            {
+                _activeLadder = null;
+                _isClimbingLadder = false;
+                rb.useGravity = true;
+            }
+        }
+
+        if (_activeLadder != null && _ladderRegrabCooldown <= 0f)
+        {
+            bool pushingIntoLadder = Vector3.Dot(moveDirection, -_activeLadder.ladderFacingOut) > 0.10f ||
+                                     Vector3.Dot(camForward, -_activeLadder.ladderFacingOut) > 0.25f;
+            if (!_isClimbingLadder && v > 0.1f && pushingIntoLadder)
+                _isClimbingLadder = true;
+        }
+        else if (_activeLadder == null)
+        {
+            _isClimbingLadder = false;
+        }
+
+        if (_isClimbingLadder && _activeLadder != null)
+        {
+            rb.useGravity = false;
+
+            if (_jumpBufferTimer > 0f)
+            {
+                _isClimbingLadder = false;
+                _ladderRegrabCooldown = 0.35f;
+                _jumpBufferTimer = 0f;
+                _coyoteTimer = 0f;
+                _jumpUngroundedTimer = jumpUngroundedDuration;
+                rb.useGravity = true;
+                float jumpVel = Mathf.Sqrt(2f * Mathf.Max(1f, customGravity) * Mathf.Max(0.1f, jumpHeight));
+                Vector3 pushBack = (_activeLadder.ladderFacingOut * 0.65f + moveDirection * 0.35f);
+                pushBack.y = 0f;
+                if (pushBack.sqrMagnitude > 0.001f) pushBack.Normalize();
+                rb.linearVelocity = new Vector3(pushBack.x * walkSpeed, jumpVel, pushBack.z * walkSpeed);
+                IsGrounded = false;
+                _wasGrounded = false;
+                OnJumped?.Invoke();
+                return;
+            }
+
+            if (Vector3.Dot(moveDirection, _activeLadder.ladderFacingOut) > 0.45f)
+            {
+                _isClimbingLadder = false;
+                _ladderRegrabCooldown = 0.25f;
+                rb.useGravity = true;
+                Vector3 dropHoriz = moveDirection.sqrMagnitude > 0.01f
+                    ? moveDirection * walkSpeed
+                    : _activeLadder.ladderFacingOut * (walkSpeed * 0.65f);
+                rb.linearVelocity = new Vector3(dropHoriz.x, Mathf.Min(rb.linearVelocity.y, -2f), dropHoriz.z);
+                IsGrounded = false;
+                _wasGrounded = false;
+                IsRunning = false;
+                HorizontalSpeed = new Vector2(dropHoriz.x, dropHoriz.z).magnitude;
+                NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
+                RotateTowardsCamera();
+                return;
+            }
+
+            if (bodyBounds.min.y >= _activeLadder.topExitY - 0.20f && v >= -0.05f)
+            {
+                Vector3 roofDir = _activeLadder.ladderFacingOut;
+                roofDir.y = 0f;
+                if (roofDir.sqrMagnitude > 0.001f) roofDir.Normalize();
+                else roofDir = camForward;
+
+                _isClimbingLadder = false;
+                _ladderRegrabCooldown = 0.65f;
+                rb.useGravity = true;
+                rb.position = rb.position + new Vector3(roofDir.x * 1.6f, 0.45f, roofDir.z * 1.6f);
+                Physics.SyncTransforms();
+                rb.linearVelocity = new Vector3(roofDir.x * walkSpeed * 0.75f, -2f, roofDir.z * walkSpeed * 0.75f);
+                IsGrounded = false;
+                _wasGrounded = false;
+                IsRunning = false;
+                HorizontalSpeed = walkSpeed * 0.75f;
+                NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
+                RotateTowardsCamera();
+                return;
+            }
+
+            float bodyRadius = Mathf.Max(0.25f, Mathf.Min(bodyBounds.extents.x, bodyBounds.extents.z));
+            float climbVy = 0f;
+            Vector3 climbHoriz = camRight * (h * walkSpeed * 0.45f);
+
+            if (v > 0.05f)
+            {
+                climbVy = ladderClimbSpeed;
+                Vector3 idealPos = _activeLadder.transform.position + _activeLadder.ladderFacingOut * (bodyRadius + 0.15f);
+                Vector3 toCenter = idealPos - rb.position;
+                toCenter.y = 0f;
+                climbHoriz = camRight * (h * walkSpeed * 0.35f) + Vector3.ClampMagnitude(toCenter, 3f) * 2.5f;
+            }
+            else if (v < -0.05f)
+            {
+                climbVy = -ladderClimbSpeed;
+                if (rawGrounded && bodyBounds.min.y <= _activeLadder.bottomY + 1.2f)
+                {
+                    _isClimbingLadder = false;
+                    _ladderRegrabCooldown = 0.25f;
+                    rb.useGravity = true;
+                }
+            }
+
+            IsGrounded = true;
+            _wasGrounded = true;
+            IsRunning = false;
+            rb.linearVelocity = new Vector3(climbHoriz.x, climbVy, climbHoriz.z);
+            HorizontalSpeed = new Vector2(climbHoriz.x, climbHoriz.z).magnitude;
+            NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
+            RotateTowardsCamera();
+            return;
+        }
+
         if (_jumpBufferTimer > 0f && _coyoteTimer > 0f)
         {
+            rb.useGravity = true;
             float jumpVel = Mathf.Sqrt(2f * Mathf.Max(1f, customGravity) * Mathf.Max(0.1f, jumpHeight));
-            rb.linearVelocity = new Vector3(moveDirection.x * currentSpeed, jumpVel, moveDirection.z * currentSpeed);
+            Vector3 launchHoriz = ResolveAirborneWallSlide(bodyBounds, moveDirection * currentSpeed);
+            rb.linearVelocity = new Vector3(launchHoriz.x, jumpVel, launchHoriz.z);
 
             _jumpBufferTimer = 0f;
             _coyoteTimer = 0f;
@@ -186,31 +410,54 @@ public class Controller : MonoBehaviour
         }
         else if (grounded)
         {
-            if (moveDirection.sqrMagnitude > 0.01f)
+            float slopeAngle = Vector3.Angle(groundNormal, Vector3.up);
+            bool onValidSlope = slopeAngle > 0.1f && slopeAngle <= maxSlopeAngle;
+
+            if (onValidSlope)
             {
-                Vector3 slopeDir = Vector3.ProjectOnPlane(moveDirection, groundNormal).normalized;
-                Vector3 vel = slopeDir * currentSpeed;
-
-                if (vel.y <= 0.05f)
-                    vel.y = Mathf.Min(vel.y, slopeStickVelocity);
+                rb.useGravity = false;
+                if (moveDirection.sqrMagnitude > 0.01f)
+                {
+                    Vector3 slopeDir = Vector3.ProjectOnPlane(moveDirection, groundNormal).normalized;
+                    rb.linearVelocity = slopeDir * currentSpeed;
+                }
                 else
-                    vel.y = Mathf.Min(vel.y, currentSpeed * 0.95f);
-
-                rb.linearVelocity = vel;
+                {
+                    rb.linearVelocity = Vector3.zero;
+                }
             }
             else
             {
-                rb.linearVelocity = new Vector3(0f, -1.5f, 0f);
+                rb.useGravity = true;
+                float safeVy = Mathf.Min(rb.linearVelocity.y, 0f);
+                if (moveDirection.sqrMagnitude > 0.01f)
+                {
+                    if (TryStepClimb(bodyBounds, moveDirection))
+                    {
+                        rb.linearVelocity = new Vector3(moveDirection.x * currentSpeed, 0f, moveDirection.z * currentSpeed);
+                    }
+                    else
+                    {
+                        rb.linearVelocity = new Vector3(moveDirection.x * currentSpeed, safeVy, moveDirection.z * currentSpeed);
+                    }
+                }
+                else
+                {
+                    rb.linearVelocity = new Vector3(0f, safeVy, 0f);
+                }
             }
         }
         else
         {
+            rb.useGravity = true;
             float grav = rb.linearVelocity.y < 0f ? customGravity * fallGravityMultiplier : customGravity;
-            float vy = Mathf.Max(rb.linearVelocity.y - grav * Time.fixedDeltaTime, -maxFallSpeed);
+            float extraGrav = Mathf.Max(0f, grav - Mathf.Abs(Physics.gravity.y));
+            float vy = Mathf.Max(rb.linearVelocity.y - extraGrav * Time.fixedDeltaTime, -maxFallSpeed);
 
             Vector3 curHoriz = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
             Vector3 targetHoriz = moveDirection * currentSpeed;
             Vector3 nextHoriz = Vector3.Lerp(curHoriz, targetHoriz, airControlMultiplier);
+            nextHoriz = ResolveAirborneWallSlide(bodyBounds, nextHoriz);
 
             rb.linearVelocity = new Vector3(nextHoriz.x, vy, nextHoriz.z);
         }
@@ -222,14 +469,169 @@ public class Controller : MonoBehaviour
         HorizontalSpeed = horizVel.magnitude;
         NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
 
-        // Xoay nhân vật theo hướng nhìn ngang của Camera
-        Vector3 camLookDir = cameraTransform.forward;
-        camLookDir.y = 0f;
+        RotateTowardsCamera();
+    }
+
+    private void GetPlanarCameraAxes(out Vector3 camForward, out Vector3 camRight)
+    {
+        camForward = cameraTransform.forward;
+        camForward.y = 0f;
+        if (camForward.sqrMagnitude < 0.0001f)
+        {
+            camForward = cameraTransform.up;
+            camForward.y = 0f;
+        }
+        if (camForward.sqrMagnitude < 0.0001f)
+        {
+            camForward = transform.forward;
+            camForward.y = 0f;
+        }
+        camForward.Normalize();
+
+        camRight = cameraTransform.right;
+        camRight.y = 0f;
+        if (camRight.sqrMagnitude < 0.0001f)
+        {
+            camRight = Vector3.Cross(Vector3.up, camForward);
+        }
+        camRight.Normalize();
+    }
+
+    private void RotateTowardsCamera()
+    {
+        GetPlanarCameraAxes(out Vector3 camLookDir, out _);
         if (camLookDir.sqrMagnitude > 0.01f)
         {
             Quaternion targetRotation = Quaternion.LookRotation(camLookDir);
             rb.MoveRotation(Quaternion.Slerp(rb.rotation, targetRotation, Time.fixedDeltaTime * rotationSpeed));
         }
+    }
+
+    private bool IsOwnOrIgnoredCollider(Collider col)
+    {
+        if (col == null || col.isTrigger) return true;
+        if (col.transform == transform || col.transform.IsChildOf(transform)) return true;
+        if (col.GetComponentInParent<RemotePlayerIdentity>() != null) return true;
+        if (_mapBoundaryLayer >= 0 && col.gameObject.layer == _mapBoundaryLayer &&
+            !col.gameObject.name.StartsWith("SmoothStairRamp_", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet")) return true;
+        return false;
+    }
+
+    private bool TryStepClimb(Bounds b, Vector3 moveDir)
+    {
+        if (maxStepHeight <= 0.1f || moveDir.sqrMagnitude < 0.001f)
+            return false;
+
+        Vector3 dir = new Vector3(moveDir.x, 0f, moveDir.z).normalized;
+        float radius = Mathf.Max(0.3f, Mathf.Min(b.extents.x, b.extents.z));
+        float feetY = b.min.y;
+
+        // 1. Kiểm tra mặt bậc dựng đứng ngay trước chân
+        float lowSphereRadius = Mathf.Min(radius * 0.42f, 0.85f);
+        Vector3 lowOrigin = new Vector3(b.center.x, feetY + lowSphereRadius + 0.12f, b.center.z);
+        float lowCastDist = radius + 0.75f;
+
+        RaycastHit[] lowHits = Physics.SphereCastAll(lowOrigin, lowSphereRadius, dir, lowCastDist, ~0, QueryTriggerInteraction.Ignore);
+        bool hitStepWall = false;
+        RaycastHit closestWall = default;
+        float bestDist = float.MaxValue;
+
+        for (int i = 0; i < lowHits.Length; i++)
+        {
+            Collider col = lowHits[i].collider;
+            if (IsOwnOrIgnoredCollider(col)) continue;
+            if (col.GetComponentInParent<RemotePlayerIdentity>() != null || col.GetComponentInParent<EnemyController>() != null)
+                continue;
+
+            if (Vector3.Angle(lowHits[i].normal, Vector3.up) > maxSlopeAngle && lowHits[i].distance < bestDist)
+            {
+                bestDist = lowHits[i].distance;
+                closestWall = lowHits[i];
+                hitStepWall = true;
+            }
+        }
+
+        if (!hitStepWall)
+            return false;
+
+        // 2. Raycast từ trên xuống tìm mặt bậc đứng được
+        Vector3 stepProbeXZ = closestWall.point + dir * 0.45f;
+        Vector3 downOrigin = new Vector3(stepProbeXZ.x, feetY + maxStepHeight + 0.45f, stepProbeXZ.z);
+        RaycastHit[] topHits = Physics.RaycastAll(downOrigin, Vector3.down, maxStepHeight + 0.60f, ~0, QueryTriggerInteraction.Ignore);
+
+        float bestStepDelta = -1f;
+        for (int i = 0; i < topHits.Length; i++)
+        {
+            Collider col = topHits[i].collider;
+            if (IsOwnOrIgnoredCollider(col)) continue;
+            if (col.GetComponentInParent<RemotePlayerIdentity>() != null || col.GetComponentInParent<EnemyController>() != null)
+                continue;
+            if (Vector3.Angle(topHits[i].normal, Vector3.up) > maxSlopeAngle)
+                continue;
+
+            float delta = topHits[i].point.y - feetY;
+            if (delta > 0.05f && delta <= maxStepHeight && delta > bestStepDelta)
+                bestStepDelta = delta;
+        }
+
+        if (bestStepDelta <= 0.05f)
+            return false;
+
+        // 3. Đảm bảo khoảng trống ngay phía trên bậc sắp bước lên (cự ly ngắn để không vướng bậc cao hơn)
+        float upperCheckRadius = radius * 0.75f;
+        Vector3 upperOrigin = new Vector3(b.center.x, feetY + bestStepDelta + upperCheckRadius + 0.2f, b.center.z);
+        float upperCastDist = Mathf.Min(radius + 0.45f, closestWall.distance + 0.45f);
+        RaycastHit[] upperHits = Physics.SphereCastAll(upperOrigin, upperCheckRadius, dir, upperCastDist, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < upperHits.Length; i++)
+        {
+            if (IsOwnOrIgnoredCollider(upperHits[i].collider)) continue;
+            if (upperHits[i].collider.GetComponentInParent<RemotePlayerIdentity>() != null ||
+                upperHits[i].collider.GetComponentInParent<EnemyController>() != null)
+                continue;
+            return false;
+        }
+
+        float lift = Mathf.Min(bestStepDelta + 0.08f, stepClimbSpeed * Time.fixedDeltaTime);
+        rb.position = rb.position + new Vector3(0f, lift, 0f);
+        Physics.SyncTransforms();
+        return true;
+    }
+
+    private Vector3 ResolveAirborneWallSlide(Bounds b, Vector3 horizVel)
+    {
+        if (horizVel.sqrMagnitude < 0.0001f)
+            return horizVel;
+
+        float radius = Mathf.Max(0.25f, Mathf.Min(b.extents.x, b.extents.z) * 0.94f);
+        Vector3 p1 = new Vector3(b.center.x, b.min.y + radius + 0.12f, b.center.z);
+        Vector3 p2 = new Vector3(b.center.x, Mathf.Max(p1.y + 0.1f, b.max.y - radius - 0.05f), b.center.z);
+
+        Vector3 dir = horizVel.normalized;
+        float castDist = Mathf.Max(0.35f, horizVel.magnitude * Time.fixedDeltaTime + 0.15f);
+
+        RaycastHit[] hits = Physics.CapsuleCastAll(p1, p2, radius, dir, castDist, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < hits.Length; i++)
+        {
+            if (IsOwnOrIgnoredCollider(hits[i].collider)) continue;
+
+            if (Vector3.Angle(hits[i].normal, Vector3.up) > maxSlopeAngle)
+            {
+                Vector3 wallNorm = new Vector3(hits[i].normal.x, 0f, hits[i].normal.z);
+                if (wallNorm.sqrMagnitude > 0.0001f)
+                {
+                    wallNorm.Normalize();
+                    float intoWall = Vector3.Dot(horizVel, wallNorm);
+                    if (intoWall < 0f)
+                        horizVel -= wallNorm * intoWall;
+                }
+            }
+        }
+
+        return horizVel;
     }
 
     private bool CheckGrounded(out Vector3 groundNormal)
@@ -240,13 +642,16 @@ public class Controller : MonoBehaviour
             ? rootCollider.bounds
             : new Bounds(transform.position, Vector3.one * 2f);
 
-        float radius = Mathf.Max(0.2f, Mathf.Min(b.extents.x, b.extents.z) * 0.85f);
-        Vector3 origin = new Vector3(b.center.x, b.min.y + radius + 0.35f, b.center.z);
-        float castDist = 0.35f + groundCheckExtraDistance;
+        float bodyRadius = Mathf.Max(0.25f, Mathf.Min(b.extents.x, b.extents.z));
+        float sphereRadius = bodyRadius * 0.72f;
+        float startLift = sphereRadius + 0.45f;
+        Vector3 origin = new Vector3(b.center.x, b.min.y + startLift, b.center.z);
+        float castDist = 0.45f + groundCheckExtraDistance + bodyRadius * 0.35f;
+        float maxContactY = b.min.y + Mathf.Max(0.55f, bodyRadius * 0.58f);
 
         RaycastHit[] hits = Physics.SphereCastAll(
             origin,
-            radius,
+            sphereRadius,
             Vector3.down,
             castDist,
             ~0,
@@ -258,8 +663,8 @@ public class Controller : MonoBehaviour
         for (int i = 0; i < hits.Length; i++)
         {
             Collider col = hits[i].collider;
-            if (col == null) continue;
-            if (col.transform == transform || col.transform.IsChildOf(transform)) continue;
+            if (IsOwnOrIgnoredCollider(col)) continue;
+            if (hits[i].point.y > maxContactY) continue;
 
             if (Vector3.Angle(hits[i].normal, Vector3.up) <= maxSlopeAngle && hits[i].distance < closestDist)
             {
