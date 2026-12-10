@@ -205,6 +205,7 @@ public class EnemyController : MonoBehaviour
     {
         if (isDead) return;
         isDead = true;
+        GameAudioManager.EnsureInstance().PlayDeathAt(transform.position, false);
         OnEnemyKilled?.Invoke();
 
         if (allColliders != null)

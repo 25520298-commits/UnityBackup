@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using GameClient.Networking;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -76,10 +78,13 @@ public class Shooting : MonoBehaviour
     private Coroutine _reloadCoroutine;
     private TrainingManager _trainingManager;
     private GetHit _playerGetHit;
+    private ThirdPersonAimZoom _aimZoom;
+    private DynamicCrosshairController _dynamicCrosshair;
     private bool _waitForMouseRelease;
     private Quaternion _smoothedAimWorldRot = Quaternion.identity;
+    private AudioSource _reloadAudioSource;
 
-    public float CurrentSpread => currentSpread;
+    public float CurrentSpread => _aimZoom != null ? _aimZoom.CurrentSpreadAngle : currentSpread;
     public bool IsPlayerDead => _playerGetHit != null && _playerGetHit.IsDead;
     public Vector3 LastAimTargetPoint { get; private set; }
     public Vector3 LastAimRayOrigin { get; private set; }
@@ -94,6 +99,10 @@ public class Shooting : MonoBehaviour
         gameManager = FindFirstObjectByType<GameManager>();
         _trainingManager = FindFirstObjectByType<TrainingManager>();
         _playerGetHit = transform.root.GetComponent<GetHit>();
+        _aimZoom = transform.root.GetComponent<ThirdPersonAimZoom>();
+        if (_aimZoom == null)
+            _aimZoom = transform.root.gameObject.AddComponent<ThirdPersonAimZoom>();
+
         if (floatingWeapon == null)
             floatingWeapon = GetComponent<FloatingWeaponController>();
         _smoothedAimWorldRot = weaponPivot != null ? weaponPivot.rotation : transform.rotation;
@@ -111,6 +120,9 @@ public class Shooting : MonoBehaviour
         }
 
         canFire = true;
+        EnsureReloadAudioSource();
+        if (GameSettingsManager.EnsureInstance() != null)
+            GameSettingsManager.Instance.OnSettingsChanged += HandleSettingsChanged;
         UpdateAmmoUI();
 
         if (crosshairUI != null)
@@ -121,12 +133,45 @@ public class Shooting : MonoBehaviour
             crosshairUI.anchoredPosition = Vector2.zero;
             currentCrosshairSize = baseCrosshairSize;
             crosshairUI.sizeDelta = new Vector2(currentCrosshairSize, currentCrosshairSize);
+
+            _dynamicCrosshair = crosshairUI.GetComponent<DynamicCrosshairController>();
+            if (_dynamicCrosshair == null)
+                _dynamicCrosshair = crosshairUI.gameObject.AddComponent<DynamicCrosshairController>();
+            _dynamicCrosshair.Initialize(this, _aimZoom);
         }
     }
 
     void OnDisable()
     {
         CancelReload();
+    }
+
+    void OnDestroy()
+    {
+        if (GameSettingsManager.Instance != null)
+            GameSettingsManager.Instance.OnSettingsChanged -= HandleSettingsChanged;
+    }
+
+    private void EnsureReloadAudioSource()
+    {
+        if (_reloadAudioSource != null) return;
+        _reloadAudioSource = gameObject.AddComponent<AudioSource>();
+        _reloadAudioSource.playOnAwake = false;
+        _reloadAudioSource.loop = false;
+        _reloadAudioSource.spatialBlend = 0f;
+        UpdateReloadAudioVolume();
+    }
+
+    private void HandleSettingsChanged()
+    {
+        UpdateReloadAudioVolume();
+    }
+
+    private void UpdateReloadAudioVolume()
+    {
+        if (_reloadAudioSource == null) return;
+        float baseVol = currentWeaponData != null ? currentWeaponData.reloadVolume : 0.8f;
+        _reloadAudioSource.volume = Mathf.Clamp01(baseVol * GameAudioManager.EnsureInstance().CurrentSfxVolume);
     }
 
     public void SuppressFireUntilMouseRelease()
@@ -136,8 +181,9 @@ public class Shooting : MonoBehaviour
 
     private bool IsGameplayInputBlocked()
     {
+        if (InMatchChatController.IsChatOpen || InMatchChatController.WasClosedThisFrame) return true;
         if (BuyMenuController.IsBuyMenuOpen || BuyMenuController.WasClosedThisFrame) return true;
-        if (gameManager != null && gameManager.isMenuOpen) return true;
+        if (gameManager != null && gameManager.IsGameplayPaused) return true;
         if (_trainingManager != null && _trainingManager.IsPlacingModeActive) return true;
         if (TrainingManager.WasEndedThisFrame) return true;
         if (IsPlayerDead) return true;
@@ -302,13 +348,19 @@ public class Shooting : MonoBehaviour
         float finalSpeed = Mathf.Max(160f, bulletSpeed);
         Quaternion baseLookRot = Quaternion.LookRotation(baseDirection);
         int count = Mathf.Max(1, pelletCount);
+        string serverWeaponId = GetServerWeaponId();
+        HashSet<string> volleyReportedTargets = new HashSet<string>();
+
+        float activeSpread = _aimZoom != null ? _aimZoom.CurrentSpreadAngle : currentSpread;
+        Vector3 networkFireDir = baseDirection;
 
         for (int i = 0; i < count; i++)
         {
-            float randomSpreadY = UnityEngine.Random.Range(-currentSpread, currentSpread);
-            float randomSpreadX = UnityEngine.Random.Range(-currentSpread, currentSpread);
-            Quaternion aimRot = baseLookRot * Quaternion.Euler(randomSpreadX, randomSpreadY, 0f);
+            Vector2 coneSample = UnityEngine.Random.insideUnitCircle * activeSpread;
+            Quaternion aimRot = baseLookRot * Quaternion.Euler(coneSample.y, coneSample.x, 0f);
             Vector3 fireDirection = aimRot * Vector3.forward;
+            if (i == 0)
+                networkFireDir = fireDirection;
 
             Quaternion bulletRotation = Quaternion.LookRotation(fireDirection);
             GameObject newBullet = Instantiate(bullet, bulletTransform.position, bulletRotation);
@@ -320,14 +372,68 @@ public class Shooting : MonoBehaviour
                 bComp.damage = finalDamage;
                 bComp.headshotMultiplier = headshotMultiplier;
                 bComp.speed = finalSpeed;
+                bComp.serverWeaponId = serverWeaponId;
+                bComp.isVisualOnly = false;
+                bComp.volleyReportedTargets = volleyReportedTargets;
             }
         }
+
+        if (NakamaMatchSync.ActiveInstance != null && NakamaMatchSync.ActiveInstance.IsInMatch)
+        {
+            _ = NakamaMatchSync.ActiveInstance.SendShootAsync(bulletTransform.position, networkFireDir, serverWeaponId);
+        }
+
+        AudioClip fireClip = (currentWeaponData != null && currentWeaponData.fireClip != null)
+            ? currentWeaponData.fireClip
+            : GameAudioManager.EnsureInstance().GetWeaponFireClip(serverWeaponId);
+        float fireVol = currentWeaponData != null ? currentWeaponData.fireVolume : 0.85f;
+        if (fireClip != null)
+            GameAudioManager.EnsureInstance().PlaySfx2D(fireClip, fireVol, 0.95f, 1.05f);
 
         if (floatingWeapon != null)
             floatingWeapon.TriggerRecoil();
 
         OnShotFired?.Invoke();
         currentSpread = Mathf.Min(currentSpread + spreadIncreasePerShot, maxSpread);
+        if (_aimZoom != null)
+        {
+            float recoilAdd = currentWeaponData != null ? currentWeaponData.recoilSpreadPerShot : spreadIncreasePerShot;
+            _aimZoom.AddRecoilSpread(recoilAdd);
+        }
+    }
+
+    public string GetServerWeaponId()
+    {
+        if (currentWeaponData == null)
+            return "rifle";
+
+        string rawId = (currentWeaponData.weaponId ?? string.Empty).Trim().ToLowerInvariant();
+        switch (rawId)
+        {
+            case "ak47":
+            case "m16a1":
+            case "rifle":
+                return "rifle";
+            case "fn_five_seven":
+            case "pistol":
+                return "pistol";
+            case "hk_mp5":
+            case "mp5":
+            case "smg":
+                return "smg";
+            case "shotgun":
+                return "shotgun";
+            case "barrett_m82a1":
+            case "sniper":
+                return "sniper";
+        }
+
+        string rawName = (currentWeaponData.weaponName ?? string.Empty).ToLowerInvariant();
+        if (rawName.Contains("mp5") || rawName.Contains("smg")) return "smg";
+        if (rawName.Contains("shotgun")) return "shotgun";
+        if (rawName.Contains("barrett") || rawName.Contains("sniper")) return "sniper";
+        if (rawName.Contains("five") || rawName.Contains("pistol")) return "pistol";
+        return "rifle";
     }
 
     public bool TryComputeCurrentAimPoint(out Ray camRay, out Vector3 targetPoint, out float aimDistance)
@@ -422,6 +528,8 @@ public class Shooting : MonoBehaviour
         }
 
         ApplyWeaponStatsOnly(weapon);
+        if (_aimZoom != null)
+            _aimZoom.ResetInstability();
 
         canFire = !IsGameplayInputBlocked();
         isBursting = false;
@@ -519,7 +627,13 @@ public class Shooting : MonoBehaviour
                 if (col.transform == playerRoot || col.transform.IsChildOf(playerRoot)) continue;
                 if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet")) continue;
 
-                if (col.isTrigger && col.GetComponentInParent<EnemyController>() == null)
+                EnemyController enemy = col.GetComponentInParent<EnemyController>();
+                if (enemy != null && enemy.IsDead) continue;
+
+                RemotePlayerIdentity remote = col.GetComponentInParent<RemotePlayerIdentity>();
+                if (remote != null && remote.IsDead) continue;
+
+                if (col.isTrigger && enemy == null && remote == null)
                     continue;
 
                 Vector3 muzzlePos = bulletTransform != null ? bulletTransform.position : ray.origin;
@@ -536,6 +650,18 @@ public class Shooting : MonoBehaviour
     {
         if (isReloading || currentAmmo >= magazineSize || currentReserveAmmo <= 0)
             return;
+
+        EnsureReloadAudioSource();
+        AudioClip reloadClip = (currentWeaponData != null && currentWeaponData.reloadClip != null)
+            ? currentWeaponData.reloadClip
+            : GameAudioManager.EnsureInstance().GetWeaponReloadClip(GetServerWeaponId());
+        if (_reloadAudioSource != null && reloadClip != null)
+        {
+            UpdateReloadAudioVolume();
+            _reloadAudioSource.clip = reloadClip;
+            _reloadAudioSource.Play();
+        }
+
         _reloadCoroutine = StartCoroutine(Reload());
     }
 
@@ -546,6 +672,9 @@ public class Shooting : MonoBehaviour
             StopCoroutine(_reloadCoroutine);
             _reloadCoroutine = null;
         }
+
+        if (_reloadAudioSource != null && _reloadAudioSource.isPlaying)
+            _reloadAudioSource.Stop();
 
         isReloading = false;
         if (ammoCanvasGroup != null) ammoCanvasGroup.alpha = 1f;
@@ -564,6 +693,7 @@ public class Shooting : MonoBehaviour
         isBursting = false;
         timer = 0f;
         if (floatingWeapon != null) floatingWeapon.SetDeadState(false);
+        if (_aimZoom != null) _aimZoom.ResetInstability();
         UpdateAmmoUI();
     }
 
@@ -634,7 +764,7 @@ public class Shooting : MonoBehaviour
 
     void HandleCrosshairAnimation()
     {
-        if (crosshairUI == null) return;
+        if (crosshairUI == null || _dynamicCrosshair != null) return;
         float targetSize = baseCrosshairSize + (currentSpread * crosshairPixelPerDegree);
         float speed = (targetSize > currentCrosshairSize) ? crosshairExpandSpeed : crosshairShrinkSpeed;
         currentCrosshairSize = Mathf.Lerp(currentCrosshairSize, targetSize, Time.deltaTime * speed);

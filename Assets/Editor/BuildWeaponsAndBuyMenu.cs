@@ -70,6 +70,41 @@ public static class BuildWeaponsAndBuyMenu
         VerifyFullTrainingGroundInternal();
     }
 
+    internal static void GenerateWeaponsAndBuyMenuWithoutPrompt()
+    {
+        GenerateWeaponsAndBuyMenuInternal();
+    }
+
+    internal static void FixAk47AndShotgunOnlyInternal()
+    {
+        Material propsGunMat = AssetDatabase.LoadAssetAtPath<Material>(GunMaterialPath);
+
+        // Only update AK-47 and Combat Shotgun without touching the other 4 verified weapons
+        CreateOrUpdateWeapon(
+            "Weapon_AK47.asset",
+            id: "ak47", name: "AK-47", subtitle: "Heavy Punch • High Spread",
+            category: WeaponCategory.Rifles, price: 2700,
+            prefabPath: "Assets/Free Gun/Prefabs/SM_Ak47.prefab", overrideMat: propsGunMat,
+            damage: 38, hsMult: 2.5f, baseSpread: 0.45f, maxSpread: 6.2f, inc: 0.48f, dec: 8.5f,
+            rof: 0.115f, auto: true, pellets: 1, mag: 30, reserve: 90, reload: 2.1f,
+            kickBack: -0.15f, kickUp: -9.5f, bulletSpeed: 210f, targetWorldLength: 0.58f,
+            verifiedEuler: new Vector3(0f, -90f, 0f));
+
+        CreateOrUpdateWeapon(
+            "Weapon_Shotgun.asset",
+            id: "shotgun", name: "Combat Shotgun", subtitle: "6 Pellets • Devastating Close",
+            category: WeaponCategory.Heavy, price: 1800,
+            prefabPath: "Assets/Free Gun/Prefabs/Shotgun.gltf", overrideMat: null,
+            damage: 16, hsMult: 1.8f, baseSpread: 2.20f, maxSpread: 6.5f, inc: 1.40f, dec: 6.5f,
+            rof: 0.78f, auto: false, pellets: 6, mag: 8, reserve: 32, reload: 2.2f,
+            kickBack: -0.22f, kickUp: -14.0f, bulletSpeed: 175f, targetWorldLength: 0.58f,
+            verifiedEuler: new Vector3(-90f, -90f, 0f));
+
+        AssetDatabase.SaveAssets();
+        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+        Debug.Log("[BuildWeaponsAndBuyMenu] Fixed AK-47 (0,-90,0) and Combat Shotgun (-90,-90,0) WeaponData assets.");
+    }
+
     // ==================== WEAPON DATA GENERATION ====================
 
     private static void GenerateWeaponsAndBuyMenuInternal()
@@ -85,6 +120,7 @@ public static class BuildWeaponsAndBuyMenu
         List<string> weaponPaths = CreateAllWeaponAssets(out string defaultAk47Path);
         BuildBuyMenuPrefab();
         WireTestPlaceWeaponsAndBuyMenu(weaponPaths, defaultAk47Path, BuyMenuPrefabPath);
+        SetupGameAudioTool.SetupAllSoundEffects();
     }
 
     private static List<string> CreateAllWeaponAssets(out string ak47AssetPath)
@@ -100,7 +136,8 @@ public static class BuildWeaponsAndBuyMenu
             prefabPath: "Assets/Free Gun/Prefabs/FN_Five_Seven.prefab", overrideMat: propsGunMat,
             damage: 28, hsMult: 2.2f, baseSpread: 0.35f, maxSpread: 3.2f, inc: 0.45f, dec: 10.0f,
             rof: 0.16f, auto: false, pellets: 1, mag: 20, reserve: 100, reload: 1.6f,
-            kickBack: -0.10f, kickUp: -7.0f, bulletSpeed: 180f, targetWorldLength: 0.23f));
+            kickBack: -0.10f, kickUp: -7.0f, bulletSpeed: 180f, targetWorldLength: 0.23f,
+            verifiedEuler: new Vector3(0f, 0f, 0f)));
 
         // 2. SMGs - HK MP5
         list.Add(CreateOrUpdateWeapon(
@@ -110,7 +147,8 @@ public static class BuildWeaponsAndBuyMenu
             prefabPath: "Assets/Free Gun/Prefabs/SM_HK_MP5.prefab", overrideMat: propsGunMat,
             damage: 20, hsMult: 1.8f, baseSpread: 0.70f, maxSpread: 5.5f, inc: 0.35f, dec: 9.0f,
             rof: 0.085f, auto: true, pellets: 1, mag: 30, reserve: 120, reload: 1.8f,
-            kickBack: -0.09f, kickUp: -5.5f, bulletSpeed: 175f, targetWorldLength: 0.45f));
+            kickBack: -0.09f, kickUp: -5.5f, bulletSpeed: 175f, targetWorldLength: 0.45f,
+            verifiedEuler: new Vector3(0f, 90f, 0f)));
 
         // 3. Rifles - M16A1
         list.Add(CreateOrUpdateWeapon(
@@ -120,9 +158,10 @@ public static class BuildWeaponsAndBuyMenu
             prefabPath: "Assets/Free Gun/Prefabs/SM_M16A1.prefab", overrideMat: propsGunMat,
             damage: 30, hsMult: 2.2f, baseSpread: 0.35f, maxSpread: 4.2f, inc: 0.28f, dec: 9.5f,
             rof: 0.10f, auto: true, pellets: 1, mag: 30, reserve: 90, reload: 2.0f,
-            kickBack: -0.11f, kickUp: -6.5f, bulletSpeed: 215f, targetWorldLength: 0.62f));
+            kickBack: -0.11f, kickUp: -6.5f, bulletSpeed: 215f, targetWorldLength: 0.62f,
+            verifiedEuler: new Vector3(0f, 90f, 0f)));
 
-        // 4. Rifles - AK-47 (Default)
+        // 4. Rifles - AK-47 (Default — Ak47.fbx uses bakeAxisConversion=1)
         ak47AssetPath = CreateOrUpdateWeapon(
             "Weapon_AK47.asset",
             id: "ak47", name: "AK-47", subtitle: "Heavy Punch • High Spread",
@@ -130,10 +169,11 @@ public static class BuildWeaponsAndBuyMenu
             prefabPath: "Assets/Free Gun/Prefabs/SM_Ak47.prefab", overrideMat: propsGunMat,
             damage: 38, hsMult: 2.5f, baseSpread: 0.45f, maxSpread: 6.2f, inc: 0.48f, dec: 8.5f,
             rof: 0.115f, auto: true, pellets: 1, mag: 30, reserve: 90, reload: 2.1f,
-            kickBack: -0.15f, kickUp: -9.5f, bulletSpeed: 210f, targetWorldLength: 0.58f);
+            kickBack: -0.15f, kickUp: -9.5f, bulletSpeed: 210f, targetWorldLength: 0.58f,
+            verifiedEuler: new Vector3(0f, -90f, 0f));
         list.Add(ak47AssetPath);
 
-        // 5. Heavy - Tactical Shotgun (Shotgun.gltf)
+        // 5. Heavy - Tactical Shotgun (Shotgun.gltf — rolled upright with Euler(-90, -90, 0))
         list.Add(CreateOrUpdateWeapon(
             "Weapon_Shotgun.asset",
             id: "shotgun", name: "Combat Shotgun", subtitle: "6 Pellets • Devastating Close",
@@ -141,7 +181,8 @@ public static class BuildWeaponsAndBuyMenu
             prefabPath: "Assets/Free Gun/Prefabs/Shotgun.gltf", overrideMat: null,
             damage: 16, hsMult: 1.8f, baseSpread: 2.20f, maxSpread: 6.5f, inc: 1.40f, dec: 6.5f,
             rof: 0.78f, auto: false, pellets: 6, mag: 8, reserve: 32, reload: 2.2f,
-            kickBack: -0.22f, kickUp: -14.0f, bulletSpeed: 175f, targetWorldLength: 0.58f));
+            kickBack: -0.22f, kickUp: -14.0f, bulletSpeed: 175f, targetWorldLength: 0.58f,
+            verifiedEuler: new Vector3(-90f, -90f, 0f)));
 
         // 6. Heavy - Barrett M82A1
         list.Add(CreateOrUpdateWeapon(
@@ -151,9 +192,11 @@ public static class BuildWeaponsAndBuyMenu
             prefabPath: "Assets/Free Gun/Prefabs/SM_Barrett_M82A1.prefab", overrideMat: propsGunMat,
             damage: 110, hsMult: 2.5f, baseSpread: 0.05f, maxSpread: 7.5f, inc: 4.50f, dec: 5.0f,
             rof: 1.15f, auto: false, pellets: 1, mag: 5, reserve: 25, reload: 2.6f,
-            kickBack: -0.28f, kickUp: -16.0f, bulletSpeed: 260f, targetWorldLength: 0.77f));
+            kickBack: -0.28f, kickUp: -16.0f, bulletSpeed: 260f, targetWorldLength: 0.77f,
+            verifiedEuler: new Vector3(0f, 90f, 0f)));
 
         AssetDatabase.SaveAssets();
+        SetupCombatAimTool.ApplyBalancedWeaponStatsInternal();
         AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         Debug.Log($"[BuildWeaponsAndBuyMenu] Created/updated {list.Count} WeaponData assets.");
         return list;
@@ -165,7 +208,7 @@ public static class BuildWeaponsAndBuyMenu
         string prefabPath, Material overrideMat,
         int damage, float hsMult, float baseSpread, float maxSpread, float inc, float dec,
         float rof, bool auto, int pellets, int mag, int reserve, float reload,
-        float kickBack, float kickUp, float bulletSpeed, float targetWorldLength)
+        float kickBack, float kickUp, float bulletSpeed, float targetWorldLength, Vector3 verifiedEuler)
     {
         string path = WeaponsAssetDir + "/" + fileName;
         WeaponData data = AssetDatabase.LoadAssetAtPath<WeaponData>(path);
@@ -202,9 +245,9 @@ public static class BuildWeaponsAndBuyMenu
         data.recoilKickBack = kickBack;
         data.recoilKickUp = kickUp;
         data.bulletSpeed = bulletSpeed;
-        data.autoComputeMuzzleFromBounds = false;
+        data.autoComputeMuzzleFromBounds = true;
 
-        MeasureAndNormalizeModelAlignment(modelPrefab, targetWorldLength, out Vector3 rotEuler, out Vector3 normScale, out Vector3 localPosOffset, out Vector3 muzzleOffset);
+        MeasureAndNormalizeModelAlignment(modelPrefab, targetWorldLength, verifiedEuler, out Vector3 rotEuler, out Vector3 normScale, out Vector3 localPosOffset, out Vector3 muzzleOffset);
         data.localPositionOffset = localPosOffset;
         data.localRotationOffset = rotEuler;
         data.localScale = normScale;
@@ -218,15 +261,16 @@ public static class BuildWeaponsAndBuyMenu
     private static void MeasureAndNormalizeModelAlignment(
         GameObject prefab,
         float targetLengthInGunSpace,
+        Vector3 verifiedEuler,
         out Vector3 bestEuler,
         out Vector3 uniformScale,
         out Vector3 localPosOffset,
         out Vector3 muzzleOffset)
     {
-        bestEuler = new Vector3(0f, 90f, 0f);
+        bestEuler = verifiedEuler;
         uniformScale = Vector3.one;
-        localPosOffset = new Vector3(0.06f, -0.02f, 0f);
-        muzzleOffset = new Vector3(0.06f, 0.05f, targetLengthInGunSpace * 0.5f);
+        localPosOffset = new Vector3(0f, -0.02f, 0f);
+        muzzleOffset = new Vector3(0f, 0.05f, targetLengthInGunSpace * 0.5f);
 
         if (prefab == null) return;
 
@@ -238,57 +282,30 @@ public static class BuildWeaponsAndBuyMenu
 
             inst.transform.localPosition = Vector3.zero;
             inst.transform.localScale = Vector3.one;
-
-            // Step 1: Align longest horizontal axis with Z (+90 vs 0)
-            inst.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
-            Bounds b90 = ComputeLocalBounds(tempParent.transform, inst.transform);
-
-            inst.transform.localRotation = Quaternion.identity;
-            Bounds bId = ComputeLocalBounds(tempParent.transform, inst.transform);
-
-            float ratio90 = b90.size.z / Mathf.Max(0.001f, b90.size.x);
-            float ratioId = bId.size.z / Mathf.Max(0.001f, bId.size.x);
-
-            bestEuler = ratio90 >= ratioId ? new Vector3(0f, 90f, 0f) : Vector3.zero;
             inst.transform.localRotation = Quaternion.Euler(bestEuler);
 
-            // Step 2: Detect stock/grip (taller Y span, lower minY) vs thin barrel end and ensure barrel points +Z
-            ComputeFrontRearVerticalProfile(tempParent.transform, inst.transform,
-                out float rearYSpan, out float frontYSpan, out float rearMinY, out float frontMinY);
-
-            bool barrelPointingBackward =
-                frontYSpan > rearYSpan * 1.05f ||
-                (Mathf.Abs(frontYSpan - rearYSpan) <= Mathf.Max(0.0001f, rearYSpan) * 0.05f && frontMinY < rearMinY);
-
-            if (barrelPointingBackward)
-            {
-                float yaw = bestEuler.y + 180f;
-                if (yaw > 180f) yaw -= 360f;
-                if (yaw <= -180f) yaw += 360f;
-                bestEuler = new Vector3(bestEuler.x, yaw, bestEuler.z);
-                inst.transform.localRotation = Quaternion.Euler(bestEuler);
-            }
-
-            // Step 3: Uniform scale to target length in gun-local space
+            // Uniform scale to target length along +Z in gun-local space
             Bounds chosen = ComputeLocalBounds(tempParent.transform, inst.transform);
             float rawLen = Mathf.Max(0.05f, chosen.size.z);
             float scaleFactor = Mathf.Clamp(targetLengthInGunSpace / rawLen, 0.0005f, 5.0f);
             uniformScale = Vector3.one * scaleFactor;
             inst.transform.localScale = uniformScale;
 
-            // Step 4: Center bounding box & apply right/forward clearance so stock never clips into Sweet Potato body
+            // Center bounding box & apply right/forward clearance so long rifle stocks never clip into Sweet Potato body
             Bounds scaledBounds = ComputeLocalBounds(tempParent.transform, inst.transform);
-            float extraX = 0.06f;
-            float extraZ = Mathf.Max(0f, (targetLengthInGunSpace - 0.35f) * 0.35f);
+            float extraZ = Mathf.Max(0f, (targetLengthInGunSpace - 0.45f) * 0.30f);
             localPosOffset = new Vector3(
-                -scaledBounds.center.x + extraX,
+                -scaledBounds.center.x + 0.04f,
                 -scaledBounds.center.y - 0.02f,
                 -scaledBounds.center.z + extraZ);
             inst.transform.localPosition = localPosOffset;
 
-            // Step 5: Compute vertex-accurate barrel tip muzzle position at +Z
+            // Compute clean +Z front barrel tip muzzle position
             Bounds finalBounds = ComputeLocalBounds(tempParent.transform, inst.transform);
-            muzzleOffset = ComputeVertexMuzzleTip(tempParent.transform, inst.transform, finalBounds);
+            muzzleOffset = new Vector3(
+                finalBounds.center.x,
+                Mathf.Lerp(finalBounds.min.y, finalBounds.max.y, 0.68f),
+                finalBounds.max.z + 0.03f);
         }
         finally
         {
@@ -728,12 +745,8 @@ public static class BuildWeaponsAndBuyMenu
             Shooting shooting = player.GetComponentInChildren<Shooting>(true);
             if (shooting != null && defaultWeapon != null)
             {
-                // Keep WeaponPivot +Z forward and ensure sufficient right/front clearance from Sweet Potato body
-                Vector3 curGunPos = shooting.transform.localPosition;
-                shooting.transform.localPosition = new Vector3(
-                    Mathf.Max(0.98f, curGunPos.x),
-                    0.25f,
-                    Mathf.Max(1.04f, curGunPos.z));
+                // Keep WeaponPivot +Z forward at standard SweetPotato offset (matches Map1.unity)
+                shooting.transform.localPosition = new Vector3(0.88f, 0.25f, 0.98f);
                 shooting.transform.localRotation = Quaternion.identity;
 
                 var shootSo = new SerializedObject(shooting);
@@ -773,6 +786,27 @@ public static class BuildWeaponsAndBuyMenu
                 }
 
                 EditorUtility.SetDirty(shooting);
+            }
+
+            // Keep any pre-placed Enemy 1 inside range (< 55u) on the arena floor
+            EnemyController[] enemies = Object.FindObjectsByType<EnemyController>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < enemies.Length; i++)
+            {
+                EnemyController enemy = enemies[i];
+                if (enemy == null) continue;
+                float horizDist = Vector2.Distance(
+                    new Vector2(enemy.transform.position.x, enemy.transform.position.z),
+                    new Vector2(player.transform.position.x, player.transform.position.z));
+                if (horizDist > 55f)
+                {
+                    Vector3 targetPos = new Vector3(0f, 0.5f, -14f);
+                    Quaternion targetRot = Quaternion.Euler(0f, 180f, 0f);
+                    if (enemy.TryGetComponent<UnityEngine.AI.NavMeshAgent>(out var agent) && agent.isOnNavMesh)
+                        agent.Warp(targetPos);
+                    enemy.transform.SetPositionAndRotation(targetPos, targetRot);
+                    EditorUtility.SetDirty(enemy.gameObject);
+                    Debug.Log($"[BuildWeaponsAndBuyMenu] Repositioned out-of-range '{enemy.name}' ({horizDist:F1}u) to {targetPos}.");
+                }
             }
         }
 
@@ -966,7 +1000,7 @@ public static class BuildWeaponsAndBuyMenu
 
     // ==================== VERIFICATION AUDIT ====================
 
-    private static void VerifyFullTrainingGroundInternal()
+    internal static void VerifyFullTrainingGroundInternal()
     {
         Scene scene = EditorSceneManager.OpenScene(TestPlaceScenePath, OpenSceneMode.Single);
         int issues = 0;
@@ -1116,7 +1150,7 @@ public static class BuildWeaponsAndBuyMenu
         tmp.characterSpacing = spacing;
         tmp.alignment = align;
         tmp.textWrappingMode = TextWrappingModes.NoWrap;
-        tmp.overflowMode = TextOverflowModes.Ellipsis;
+        tmp.overflowMode = TextOverflowModes.Truncate;
         tmp.color = color;
         tmp.text = text;
         tmp.raycastTarget = false;

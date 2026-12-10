@@ -14,11 +14,14 @@ public class GameManager : MonoBehaviour
     public TMPro.TextMeshProUGUI sensitivityValueText;
 
     // Biến này để Shooting kiểm tra xem Menu có đang mở không
-    public bool isMenuOpen { get; private set; } = false; 
+    public bool isMenuOpen { get; private set; } = false;
+    public bool IsGameplayPaused => isMenuOpen || BuyMenuController.IsBuyMenuOpen || InMatchChatController.IsChatOpen;
 
     private CanvasGroup trainingMenuCanvasGroup;
     private Unity.Cinemachine.CinemachineInputAxisController inputAxisController;
+    private Unity.Cinemachine.CinemachineOrbitalFollow orbitalFollow;
     private Shooting playerShooting;
+    private Rigidbody playerRigidbody;
     private TrainingManager trainingManager;
     private GetHit playerGetHit;
 
@@ -26,6 +29,7 @@ public class GameManager : MonoBehaviour
     {
         EnsureInputAxisController();
         playerShooting = FindFirstObjectByType<Shooting>();
+        playerRigidbody = playerShooting != null ? playerShooting.transform.root.GetComponent<Rigidbody>() : null;
         trainingManager = FindFirstObjectByType<TrainingManager>();
         playerGetHit = playerShooting != null ? playerShooting.transform.root.GetComponent<GetHit>() : FindFirstObjectByType<GetHit>();
 
@@ -108,6 +112,7 @@ public class GameManager : MonoBehaviour
     {
         if (Input.GetKeyDown(KeyCode.Escape))
         {
+            if (InMatchChatController.IsChatOpen || InMatchChatController.WasClosedThisFrame) return;
             if (BuyMenuController.IsBuyMenuOpen || BuyMenuController.WasClosedThisFrame) return;
 
             if (trainingManager == null) trainingManager = FindFirstObjectByType<TrainingManager>();
@@ -155,7 +160,9 @@ public class GameManager : MonoBehaviour
         }
 
         if (trainingManager == null) trainingManager = FindFirstObjectByType<TrainingManager>();
-        bool otherOverlayActive = BuyMenuController.IsBuyMenuOpen || (trainingManager != null && trainingManager.IsPlacingModeActive);
+        bool otherOverlayActive = BuyMenuController.IsBuyMenuOpen ||
+                                  InMatchChatController.IsChatOpen ||
+                                  (trainingManager != null && trainingManager.IsPlacingModeActive);
         if (!otherOverlayActive)
         {
             SetCursorState(false);
@@ -185,7 +192,7 @@ public class GameManager : MonoBehaviour
         {
             Cursor.visible = true;
             Cursor.lockState = CursorLockMode.None;
-            if (inputAxisController != null) inputAxisController.enabled = false;
+            FreezeCameraAndPlayerForMenu();
         }
         else
         {
@@ -195,10 +202,55 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private void FreezeCameraAndPlayerForMenu()
+    {
+        if (orbitalFollow == null)
+            orbitalFollow = FindFirstObjectByType<Unity.Cinemachine.CinemachineOrbitalFollow>(FindObjectsInactive.Include);
+
+        if (inputAxisController != null)
+        {
+            inputAxisController.enabled = false;
+            if (inputAxisController.Controllers != null)
+            {
+                for (int i = 0; i < inputAxisController.Controllers.Count; i++)
+                {
+                    var ctrl = inputAxisController.Controllers[i];
+                    if (ctrl == null) continue;
+                    ctrl.InputValue = 0f;
+                    if (orbitalFollow != null)
+                    {
+                        if (i == 0) ctrl.Driver.CancelCurrentInput(ref orbitalFollow.HorizontalAxis);
+                        else if (i == 1) ctrl.Driver.CancelCurrentInput(ref orbitalFollow.VerticalAxis);
+                    }
+                }
+            }
+        }
+
+        if (orbitalFollow != null)
+        {
+            orbitalFollow.HorizontalAxis.CancelRecentering();
+            orbitalFollow.VerticalAxis.CancelRecentering();
+        }
+
+        if (playerRigidbody == null)
+        {
+            GameObject pObj = GameObject.FindGameObjectWithTag("Player");
+            if (pObj != null) playerRigidbody = pObj.GetComponent<Rigidbody>();
+        }
+
+        if (playerRigidbody != null)
+        {
+            playerRigidbody.linearVelocity = new Vector3(0f, Mathf.Min(playerRigidbody.linearVelocity.y, 0f), 0f);
+            playerRigidbody.angularVelocity = Vector3.zero;
+        }
+    }
+
     private void EnsureInputAxisController()
     {
         if (inputAxisController == null)
             inputAxisController = FindFirstObjectByType<Unity.Cinemachine.CinemachineInputAxisController>(FindObjectsInactive.Include);
+        if (orbitalFollow == null)
+            orbitalFollow = FindFirstObjectByType<Unity.Cinemachine.CinemachineOrbitalFollow>(FindObjectsInactive.Include);
     }
 
     // ==================== QUẢN LÝ ĐỘ NHẠY ====================

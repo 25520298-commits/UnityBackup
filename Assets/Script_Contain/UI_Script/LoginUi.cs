@@ -51,6 +51,7 @@ public class LoginUI : MonoBehaviour
 
     // Panel tiếp theo sẽ mở ra sau khi bấm nút trên MessageBox (ban đầu giữ ẩn khi MessageBox đang mở)
     private GameObject pendingNextPanel = null;
+    private GameObject currentActivePanel = null;
 
     void Start()
     {
@@ -384,7 +385,15 @@ public class LoginUI : MonoBehaviour
     {
         if (messageBoxPanel == null) return;
 
-        pendingNextPanel = nextPanel;
+        if (currentActivePanel == null)
+        {
+            if (registerFormGroup != null && registerFormGroup.activeSelf) currentActivePanel = registerFormGroup;
+            else if (forgotPasswordGroup != null && forgotPasswordGroup.activeSelf) currentActivePanel = forgotPasswordGroup;
+            else if (resetPasswordGroup != null && resetPasswordGroup.activeSelf) currentActivePanel = resetPasswordGroup;
+            else currentActivePanel = loginFormGroup;
+        }
+
+        pendingNextPanel = nextPanel != null ? nextPanel : (currentActivePanel != null ? currentActivePanel : loginFormGroup);
 
         // Đưa tất cả panel (kể cả nextPanel) về trạng thái ẩn, sortingOrder = 0 trong lúc MessageBox mở
         SetPanelHiddenState(loginFormGroup);
@@ -418,12 +427,12 @@ public class LoginUI : MonoBehaviour
     {
         HideMessageBoxImmediate();
 
-        // Chỉ khi bấm nút trên MessageBox thì panel tiếp theo (nextPanel) mới hiện lên
-        if (pendingNextPanel != null)
-        {
-            ShowOnlyPanel(pendingNextPanel);
-            pendingNextPanel = null;
-        }
+        // Chỉ khi bấm nút trên MessageBox thì panel tiếp theo (hoặc panel hiện tại) mới hiện lên
+        GameObject panelToShow = pendingNextPanel != null
+            ? pendingNextPanel
+            : (currentActivePanel != null ? currentActivePanel : loginFormGroup);
+        pendingNextPanel = null;
+        ShowOnlyPanel(panelToShow);
     }
 
     private void HideMessageBoxImmediate()
@@ -448,10 +457,13 @@ public class LoginUI : MonoBehaviour
 
     private void ShowOnlyPanel(GameObject targetPanel)
     {
-        SetPanelVisibility(loginFormGroup, targetPanel == loginFormGroup);
-        SetPanelVisibility(registerFormGroup, targetPanel == registerFormGroup);
-        SetPanelVisibility(forgotPasswordGroup, targetPanel == forgotPasswordGroup);
-        SetPanelVisibility(resetPasswordGroup, targetPanel == resetPasswordGroup);
+        GameObject resolvedPanel = targetPanel != null ? targetPanel : loginFormGroup;
+        currentActivePanel = resolvedPanel;
+
+        SetPanelVisibility(loginFormGroup, resolvedPanel == loginFormGroup);
+        SetPanelVisibility(registerFormGroup, resolvedPanel == registerFormGroup);
+        SetPanelVisibility(forgotPasswordGroup, resolvedPanel == forgotPasswordGroup);
+        SetPanelVisibility(resetPasswordGroup, resolvedPanel == resetPasswordGroup);
     }
 
     private void SetPanelHiddenState(GameObject panel)

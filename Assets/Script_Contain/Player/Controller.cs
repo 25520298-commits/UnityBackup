@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 public class Controller : MonoBehaviour
@@ -20,13 +21,44 @@ public class Controller : MonoBehaviour
     public float groundCheckExtraDistance = 0.65f;
     public float slopeStickVelocity = -4f;
 
+    [Header("Jump Settings")]
+    public KeyCode jumpKey = KeyCode.Space;
+    public float jumpHeight = 5.5f;
+    public float coyoteTime = 0.12f;
+    public float jumpBufferTime = 0.14f;
+    public float fallGravityMultiplier = 1.35f;
+    public float jumpUngroundedDuration = 0.15f;
+    [Range(0.2f, 1f)] public float airControlMultiplier = 0.85f;
+
     [Header("Camera Reference")]
     public Transform cameraTransform;
 
     private GameManager gameManager;
     private TrainingManager trainingManager;
+    private GetHit getHit;
+
+    private float _coyoteTimer;
+    private float _jumpBufferTimer;
+    private float _jumpUngroundedTimer;
+    private bool _wasGrounded;
 
     public bool IsRunning { get; private set; }
+    public bool IsGrounded { get; private set; }
+    public bool IsJumping => !IsGrounded && rb != null && rb.linearVelocity.y > 0.1f;
+    public float HorizontalSpeed { get; private set; }
+    public bool IsSprinting => IsRunning;
+    public float NormalizedMoveSpeed { get; private set; }
+    public bool IsAiming { get; private set; }
+    public float CurrentAimMoveSpeedMultiplier { get; private set; } = 1f;
+
+    public event Action OnJumped;
+    public event Action OnLanded;
+
+    public void SetAimMovementState(bool aiming, float aimMoveSpeedMultiplier)
+    {
+        IsAiming = aiming;
+        CurrentAimMoveSpeedMultiplier = Mathf.Clamp(aimMoveSpeedMultiplier, 0.30f, 1.0f);
+    }
 
     void Start()
     {
@@ -34,20 +66,45 @@ public class Controller : MonoBehaviour
         rootCollider = GetComponent<Collider>();
         gameManager = FindFirstObjectByType<GameManager>();
         trainingManager = FindFirstObjectByType<TrainingManager>();
+        getHit = GetComponent<GetHit>();
 
         // Khắc phục cài đặt trọng lực cũ {0, 0, -9.81} trong ProjectSettings làm nhân vật bay lên trời khi leo dốc
         if (Physics.gravity.y > -0.1f)
             Physics.gravity = new Vector3(0f, -9.81f, 0f);
 
-        // Khóa xoay X/Z để nhân vật không bị ngã, tự quản lý trọng lực -Y & bám cầu thang
-        rb.constraints = RigidbodyConstraints.FreezeRotationX
-                         | RigidbodyConstraints.FreezeRotationZ;
+        // Khóa cứng xoay X/Y/Z vật lý để va chạm collider không tạo torque làm nhân vật tự quay vòng
+        rb.constraints = RigidbodyConstraints.FreezeRotation;
         rb.useGravity = false;
 
         if (cameraTransform == null && Camera.main != null)
         {
             cameraTransform = Camera.main.transform;
         }
+    }
+
+    private bool IsGameplayBlocked()
+    {
+        return (gameManager != null && gameManager.IsGameplayPaused) ||
+               BuyMenuController.IsBuyMenuOpen ||
+               InMatchChatController.IsChatOpen ||
+               InMatchChatController.WasClosedThisFrame ||
+               (trainingManager != null && trainingManager.IsPlacingModeActive) ||
+               (getHit != null && getHit.IsDead);
+    }
+
+    void Update()
+    {
+        if (IsGameplayBlocked())
+        {
+            _jumpBufferTimer = 0f;
+            return;
+        }
+
+        if (_jumpBufferTimer > 0f)
+            _jumpBufferTimer -= Time.deltaTime;
+
+        if (Input.GetKeyDown(jumpKey))
+            _jumpBufferTimer = jumpBufferTime;
     }
 
     void FixedUpdate()
@@ -60,17 +117,36 @@ public class Controller : MonoBehaviour
                 return;
         }
 
-        bool grounded = CheckGrounded(out Vector3 groundNormal);
+        if (_jumpUngroundedTimer > 0f)
+            _jumpUngroundedTimer -= Time.fixedDeltaTime;
 
-        if (BuyMenuController.IsBuyMenuOpen ||
-            (gameManager != null && gameManager.isMenuOpen) ||
-            (trainingManager != null && trainingManager.IsPlacingModeActive))
+        rb.angularVelocity = Vector3.zero;
+        bool rawGrounded = CheckGrounded(out Vector3 groundNormal);
+        bool grounded = rawGrounded && !(_jumpUngroundedTimer > 0f && rb.linearVelocity.y > 0.5f);
+        IsGrounded = grounded;
+
+        bool pausedOrDead = IsGameplayBlocked();
+        if (!_wasGrounded && grounded && !pausedOrDead)
+            OnLanded?.Invoke();
+
+        if (grounded)
+            _coyoteTimer = coyoteTime;
+        else
+            _coyoteTimer = Mathf.Max(0f, _coyoteTimer - Time.fixedDeltaTime);
+
+        if (pausedOrDead)
         {
             IsRunning = false;
+            HorizontalSpeed = 0f;
+            NormalizedMoveSpeed = 0f;
+            _jumpBufferTimer = 0f;
+            float grav = rb.linearVelocity.y < 0f ? customGravity * fallGravityMultiplier : customGravity;
             float menuVy = grounded
                 ? 0f
-                : Mathf.Max(Mathf.Min(rb.linearVelocity.y, 0f) - customGravity * Time.fixedDeltaTime, -maxFallSpeed);
+                : Mathf.Max(rb.linearVelocity.y - grav * Time.fixedDeltaTime, -maxFallSpeed);
             rb.linearVelocity = new Vector3(0f, menuVy, 0f);
+            rb.angularVelocity = Vector3.zero;
+            _wasGrounded = grounded;
             return;
         }
 
@@ -87,12 +163,28 @@ public class Controller : MonoBehaviour
         // Hướng di chuyển dựa trên Camera
         Vector3 moveDirection = (camForward * v + camRight * h).normalized;
 
-        // Kiểm tra chạy
-        IsRunning = Input.GetKey(KeyCode.LeftShift) && moveDirection.sqrMagnitude > 0.01f;
+        // Tương tác Sprint <-> Aim: ưu tiên ngắm (tắt sprint và hạ tốc độ theo aimMoveSpeedMultiplier)
+        bool hasMoveInput = moveDirection.sqrMagnitude > 0.01f;
+        IsRunning = !IsAiming && Input.GetKey(KeyCode.LeftShift) && hasMoveInput;
 
-        float currentSpeed = IsRunning ? runSpeed : walkSpeed;
+        float currentSpeed = IsAiming
+            ? walkSpeed * CurrentAimMoveSpeedMultiplier
+            : (IsRunning ? runSpeed : walkSpeed);
 
-        if (grounded)
+        if (_jumpBufferTimer > 0f && _coyoteTimer > 0f)
+        {
+            float jumpVel = Mathf.Sqrt(2f * Mathf.Max(1f, customGravity) * Mathf.Max(0.1f, jumpHeight));
+            rb.linearVelocity = new Vector3(moveDirection.x * currentSpeed, jumpVel, moveDirection.z * currentSpeed);
+
+            _jumpBufferTimer = 0f;
+            _coyoteTimer = 0f;
+            _jumpUngroundedTimer = jumpUngroundedDuration;
+            IsGrounded = false;
+            grounded = false;
+
+            OnJumped?.Invoke();
+        }
+        else if (grounded)
         {
             if (moveDirection.sqrMagnitude > 0.01f)
             {
@@ -113,10 +205,22 @@ public class Controller : MonoBehaviour
         }
         else
         {
-            float vy = Mathf.Min(rb.linearVelocity.y, 0f) - customGravity * Time.fixedDeltaTime;
-            vy = Mathf.Max(vy, -maxFallSpeed);
-            rb.linearVelocity = new Vector3(moveDirection.x * currentSpeed, vy, moveDirection.z * currentSpeed);
+            float grav = rb.linearVelocity.y < 0f ? customGravity * fallGravityMultiplier : customGravity;
+            float vy = Mathf.Max(rb.linearVelocity.y - grav * Time.fixedDeltaTime, -maxFallSpeed);
+
+            Vector3 curHoriz = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
+            Vector3 targetHoriz = moveDirection * currentSpeed;
+            Vector3 nextHoriz = Vector3.Lerp(curHoriz, targetHoriz, airControlMultiplier);
+
+            rb.linearVelocity = new Vector3(nextHoriz.x, vy, nextHoriz.z);
         }
+
+        _wasGrounded = grounded;
+
+        Vector3 horizVel = rb.linearVelocity;
+        horizVel.y = 0f;
+        HorizontalSpeed = horizVel.magnitude;
+        NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
 
         // Xoay nhân vật theo hướng nhìn ngang của Camera
         Vector3 camLookDir = cameraTransform.forward;

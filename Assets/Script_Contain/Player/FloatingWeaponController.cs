@@ -43,15 +43,27 @@ public class FloatingWeaponController : MonoBehaviour
     public float maxWallTiltPitch = 52f;
     public float wallLiftY = 0.16f;
 
+    [Header("Sprint Sway & Aim Steadiness")]
+    public float sprintBobAmplitude = 0.055f;
+    public float sprintBobFrequency = 11.5f;
+    public float sprintRollAngle = 4.2f;
+    public float sprintYawAngle = 3.0f;
+    public float aimMotionDamping = 0.35f;
+
     private Vector3 _baseLocalPos;
     private Quaternion _baseLocalRot;
     private Vector3 _magBaseLocalPos;
     private bool _hasMag;
 
     private Shooting _shooting;
+    private GameManager _gameManager;
+    private ThirdPersonAimZoom _aimZoom;
+    private Controller _parentController;
     private Rigidbody _parentRb;
     private NavMeshAgent _parentAgent;
     private Vector3 _lastWorldPos;
+    private float _sprintPhase;
+    private float _smoothedSprintSwayFactor;
 
     private float _recoilZ;
     private float _recoilPitch;
@@ -88,6 +100,9 @@ public class FloatingWeaponController : MonoBehaviour
         }
 
         _shooting = GetComponent<Shooting>();
+        _gameManager = FindFirstObjectByType<GameManager>();
+        _aimZoom = GetComponentInParent<ThirdPersonAimZoom>();
+        _parentController = GetComponentInParent<Controller>();
         _parentRb = GetComponentInParent<Rigidbody>();
         _parentAgent = GetComponentInParent<NavMeshAgent>();
         _lastWorldPos = transform.position;
@@ -96,6 +111,8 @@ public class FloatingWeaponController : MonoBehaviour
     private void LateUpdate()
     {
         if (weaponVisual == null) return;
+        if (isPlayerWeapon && ((_gameManager != null && _gameManager.IsGameplayPaused) || BuyMenuController.IsBuyMenuOpen || InMatchChatController.IsChatOpen))
+            return;
 
         float dt = Time.deltaTime;
 
@@ -109,8 +126,11 @@ public class FloatingWeaponController : MonoBehaviour
         _recoilYaw = Mathf.Lerp(_recoilYaw, 0f, dt * recoilReturnSpeed);
         _recoilRoll = Mathf.Lerp(_recoilRoll, 0f, dt * recoilReturnSpeed);
 
-        // 3. Idle levitation (fades out when dead)
-        float aliveFactor = 1f - _deathBlend;
+        // 3. Idle levitation (fades out when dead, damped smoothly during ADS)
+        float aimSteadiness = (isPlayerWeapon && _aimZoom != null)
+            ? Mathf.Lerp(1f, aimMotionDamping, _aimZoom.AimBlend)
+            : 1f;
+        float aliveFactor = (1f - _deathBlend) * aimSteadiness;
         float bobY = Mathf.Sin(Time.time * idleBobSpeed) * idleBobAmplitude * aliveFactor;
         float hoverRoll = Mathf.Cos(Time.time * (idleBobSpeed * 0.8f)) * idleHoverRoll * aliveFactor;
 
@@ -128,9 +148,34 @@ public class FloatingWeaponController : MonoBehaviour
         {
             float mx = Mathf.Clamp(Input.GetAxisRaw("Mouse X"), -4f, 4f);
             float my = Mathf.Clamp(Input.GetAxisRaw("Mouse Y"), -4f, 4f);
-            targetMouse = new Vector2(-my * mouseSwayAmount * 0.5f, mx * mouseSwayAmount);
+            targetMouse = new Vector2(-my * mouseSwayAmount * 0.5f, mx * mouseSwayAmount) * aimSteadiness;
         }
         _smoothedMouseSway = Vector2.Lerp(_smoothedMouseSway, targetMouse, dt * swaySmoothSpeed);
+
+        // 4b. Subtle procedural Sprint bob/sway (off when paused, stationary, airborne, or ADS)
+        bool activeSprint = isPlayerWeapon && !_isDead && _parentController != null &&
+                            _parentController.IsSprinting && _parentController.IsGrounded;
+        float targetSprintFactor = activeSprint ? (_aimZoom != null ? _aimZoom.CurrentSprintSwayFactor : 1f) : 0f;
+        _smoothedSprintSwayFactor = Mathf.Lerp(_smoothedSprintSwayFactor, targetSprintFactor, dt * 10f);
+
+        Vector3 sprintPosOffset = Vector3.zero;
+        Vector3 sprintEulerOffset = Vector3.zero;
+        if (_smoothedSprintSwayFactor > 0.002f)
+        {
+            float weaponSwayMult = (_shooting != null && _shooting.currentWeaponData != null)
+                ? Mathf.Clamp(_shooting.currentWeaponData.sprintSwayMultiplier, 0.2f, 2.5f)
+                : 1f;
+            _sprintPhase += dt * sprintBobFrequency;
+            float swayAmp = _smoothedSprintSwayFactor * weaponSwayMult;
+            sprintPosOffset = new Vector3(
+                Mathf.Cos(_sprintPhase * 0.5f) * sprintBobAmplitude * 0.65f * swayAmp,
+                Mathf.Abs(Mathf.Sin(_sprintPhase)) * sprintBobAmplitude * swayAmp,
+                0f);
+            sprintEulerOffset = new Vector3(
+                -Mathf.Abs(Mathf.Sin(_sprintPhase)) * sprintRollAngle * 0.6f * swayAmp,
+                Mathf.Cos(_sprintPhase * 0.5f) * sprintYawAngle * swayAmp,
+                Mathf.Sin(_sprintPhase * 0.5f) * sprintRollAngle * swayAmp);
+        }
 
         // 5. Reload choreography
         Vector3 reloadPosOffset = Vector3.zero;
@@ -189,12 +234,12 @@ public class FloatingWeaponController : MonoBehaviour
 
         // Combine onto weaponVisual relative to base or external aim pose
         Quaternion totalRotOffset = Quaternion.Euler(
-            _recoilPitch + _smoothedMouseSway.x + reloadEulerOffset.x + deathEulerOffset.x + _smoothedWallEulerOffset.x,
-            _recoilYaw + _smoothedMouseSway.y + reloadEulerOffset.y + deathEulerOffset.y + _smoothedWallEulerOffset.y,
-            _recoilRoll + hoverRoll + reloadEulerOffset.z + deathEulerOffset.z + _smoothedWallEulerOffset.z);
+            _recoilPitch + _smoothedMouseSway.x + reloadEulerOffset.x + deathEulerOffset.x + _smoothedWallEulerOffset.x + sprintEulerOffset.x,
+            _recoilYaw + _smoothedMouseSway.y + reloadEulerOffset.y + deathEulerOffset.y + _smoothedWallEulerOffset.y + sprintEulerOffset.y,
+            _recoilRoll + hoverRoll + reloadEulerOffset.z + deathEulerOffset.z + _smoothedWallEulerOffset.z + sprintEulerOffset.z);
 
         // Apply bob, recoil (_recoilZ < 0 -> -Z), and reload kick strictly along WeaponPivot's aimed axis
-        Vector3 pivotSpacePosOffset = new Vector3(0f, bobY, _recoilZ) + reloadPosOffset;
+        Vector3 pivotSpacePosOffset = new Vector3(sprintPosOffset.x, bobY + sprintPosOffset.y, _recoilZ + sprintPosOffset.z) + reloadPosOffset;
         weaponVisual.localPosition = _baseLocalPos + _smoothedWallPosOffset + (baseLocalRot * pivotSpacePosOffset) + _smoothedMoveOffset + deathPosOffset;
         weaponVisual.localRotation = baseLocalRot * totalRotOffset;
 

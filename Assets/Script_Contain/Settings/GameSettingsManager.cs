@@ -50,6 +50,7 @@ public class GameSettingsManager : MonoBehaviour
 
     public float EffectiveSfxVolume => MasterVolume * SfxVolume;
     public float EffectiveBgmVolume => MasterVolume * BgmVolume;
+    public float AimSensitivityScale { get; private set; } = 1f;
 
     // Video settings (local-only, never synced to remote DB)
     public int ResolutionWidth { get; private set; }
@@ -134,6 +135,7 @@ public class GameSettingsManager : MonoBehaviour
 
     private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        AimSensitivityScale = 1f;
         ApplyAllToActiveScene();
     }
 
@@ -386,6 +388,16 @@ public class GameSettingsManager : MonoBehaviour
         }
     }
 
+    public void SetAimSensitivityScale(float scale)
+    {
+        float clamped = Mathf.Clamp(scale, 0.15f, 1.0f);
+        if (Mathf.Approximately(AimSensitivityScale, clamped))
+            return;
+
+        AimSensitivityScale = clamped;
+        ApplySensitivityToActiveScene();
+    }
+
     public void ApplySensitivityToActiveScene()
     {
         float multiplier = 50f;
@@ -400,16 +412,18 @@ public class GameSettingsManager : MonoBehaviour
         var axisControllers = FindObjectsByType<CinemachineInputAxisController>(
             FindObjectsInactive.Include, FindObjectsSortMode.None);
 
+        float finalGain = MouseSensitivity * multiplier * AimSensitivityScale;
+
         for (int i = 0; i < axisControllers.Length; i++)
         {
             var ctrl = axisControllers[i];
             if (ctrl == null || ctrl.Controllers == null) continue;
 
             if (ctrl.Controllers.Count > 0 && ctrl.Controllers[0] != null)
-                ctrl.Controllers[0].Input.Gain = MouseSensitivity * multiplier;
+                ctrl.Controllers[0].Input.Gain = finalGain;
 
             if (ctrl.Controllers.Count > 1 && ctrl.Controllers[1] != null)
-                ctrl.Controllers[1].Input.Gain = MouseSensitivity * multiplier * (InvertY ? -1f : 1f);
+                ctrl.Controllers[1].Input.Gain = finalGain * (InvertY ? -1f : 1f);
         }
     }
 

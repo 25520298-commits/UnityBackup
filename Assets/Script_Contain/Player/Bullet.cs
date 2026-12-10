@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using GameClient.Networking;
 using UnityEngine;
 
 public class Bullet : MonoBehaviour
@@ -13,6 +15,12 @@ public class Bullet : MonoBehaviour
 
     [HideInInspector]
     public Transform ownerRoot;
+    [HideInInspector]
+    public string serverWeaponId = "rifle";
+    [HideInInspector]
+    public bool isVisualOnly = false;
+    [HideInInspector]
+    public HashSet<string> volleyReportedTargets;
 
     public bool HasHit { get; private set; }
     public static event Action<Vector3, bool, bool> OnBulletImpact;
@@ -93,11 +101,34 @@ public class Bullet : MonoBehaviour
                     {
                         if (enemy.IsDead) continue;
 
+                        Vector3 impactPoint = hit.distance > 0f ? hit.point : transform.position;
+                        if (isVisualOnly)
+                        {
+                            RegisterSurfaceImpact(impactPoint, hit.normal);
+                            return;
+                        }
+
                         bool isHeadshot = col.name.IndexOf("HeadHitbox", StringComparison.OrdinalIgnoreCase) >= 0;
                         float finalDamage = isHeadshot ? damage * headshotMultiplier : damage;
+                        RegisterEnemyImpact(enemy, impactPoint, dir, finalDamage, isHeadshot);
+                        return;
+                    }
+
+                    RemotePlayerIdentity remote = col.GetComponentInParent<RemotePlayerIdentity>();
+                    if (remote != null)
+                    {
+                        if (remote.IsDead) continue;
 
                         Vector3 impactPoint = hit.distance > 0f ? hit.point : transform.position;
-                        RegisterEnemyImpact(enemy, impactPoint, dir, finalDamage, isHeadshot);
+                        if (isVisualOnly)
+                        {
+                            RegisterSurfaceImpact(impactPoint, hit.normal);
+                            return;
+                        }
+
+                        bool isHeadshot = col.name.IndexOf("HeadHitbox", StringComparison.OrdinalIgnoreCase) >= 0;
+                        float finalDamage = isHeadshot ? damage * headshotMultiplier : damage;
+                        RegisterRemotePlayerImpact(remote, impactPoint, dir, finalDamage, isHeadshot);
                         return;
                     }
 
@@ -122,6 +153,7 @@ public class Bullet : MonoBehaviour
             return false;
 
         EnemyController bestEnemy = null;
+        RemotePlayerIdentity bestRemote = null;
         bool bestIsHeadshot = false;
         Collider fallbackSolid = null;
 
@@ -142,6 +174,20 @@ public class Bullet : MonoBehaviour
                 if (bestEnemy == null || (!bestIsHeadshot && isHead))
                 {
                     bestEnemy = enemy;
+                    bestRemote = null;
+                    bestIsHeadshot = isHead;
+                }
+                continue;
+            }
+
+            RemotePlayerIdentity remote = col.GetComponentInParent<RemotePlayerIdentity>();
+            if (remote != null)
+            {
+                if (remote.IsDead) continue;
+                bool isHead = col.name.IndexOf("HeadHitbox", StringComparison.OrdinalIgnoreCase) >= 0;
+                if ((bestEnemy == null && bestRemote == null) || (!bestIsHeadshot && isHead))
+                {
+                    bestRemote = remote;
                     bestIsHeadshot = isHead;
                 }
                 continue;
@@ -153,8 +199,25 @@ public class Bullet : MonoBehaviour
 
         if (bestEnemy != null)
         {
+            if (isVisualOnly)
+            {
+                RegisterSurfaceImpact(_prevPos, -_travelDir);
+                return true;
+            }
             float finalDamage = bestIsHeadshot ? damage * headshotMultiplier : damage;
             RegisterEnemyImpact(bestEnemy, _prevPos, _travelDir, finalDamage, bestIsHeadshot);
+            return true;
+        }
+
+        if (bestRemote != null)
+        {
+            if (isVisualOnly)
+            {
+                RegisterSurfaceImpact(_prevPos, -_travelDir);
+                return true;
+            }
+            float finalDamage = bestIsHeadshot ? damage * headshotMultiplier : damage;
+            RegisterRemotePlayerImpact(bestRemote, _prevPos, _travelDir, finalDamage, bestIsHeadshot);
             return true;
         }
 
@@ -174,6 +237,27 @@ public class Bullet : MonoBehaviour
             selfCol.enabled = false;
 
         enemy.TakeDamage(finalDamage, impactPoint, dir, isHeadshot);
+        OnBulletImpact?.Invoke(impactPoint, true, isHeadshot);
+        Destroy(gameObject);
+    }
+
+    private void RegisterRemotePlayerImpact(RemotePlayerIdentity remote, Vector3 impactPoint, Vector3 dir, float finalDamage, bool isHeadshot)
+    {
+        HasHit = true;
+        if (TryGetComponent<Collider>(out var selfCol))
+            selfCol.enabled = false;
+
+        bool canSendDamage = volleyReportedTargets == null || volleyReportedTargets.Add(remote.UserId);
+        if (canSendDamage && NakamaMatchSync.ActiveInstance != null && NakamaMatchSync.ActiveInstance.IsInMatch)
+        {
+            _ = NakamaMatchSync.ActiveInstance.SendDamageAsync(
+                remote.UserId,
+                Mathf.Max(1, Mathf.RoundToInt(finalDamage)),
+                isHeadshot,
+                string.IsNullOrEmpty(serverWeaponId) ? "rifle" : serverWeaponId);
+        }
+
+        SpawnSurfaceSpark(impactPoint, -dir);
         OnBulletImpact?.Invoke(impactPoint, true, isHeadshot);
         Destroy(gameObject);
     }

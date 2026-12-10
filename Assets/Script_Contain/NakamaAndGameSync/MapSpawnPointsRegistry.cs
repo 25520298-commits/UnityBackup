@@ -1,0 +1,172 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+/// <summary>
+/// Quản lý tập hợp SpawnPointMarker trong Scene PvP (Map1 / Map_DesertArena),
+/// cho phép người dùng chỉnh trực tiếp vị trí/góc quay trong Scene và ưu tiên dùng lúc vào trận / hồi sinh.
+/// </summary>
+public class MapSpawnPointsRegistry : MonoBehaviour
+{
+    [Header("Map Config")]
+    public string mapName = "Map1";
+    public bool useSceneSpawnPoints = true;
+    public float defaultGroundClearance = 0.35f;
+
+    public List<SpawnPointMarker> GetMarkersForTeam(SpawnPointMarker.SpawnTeam team)
+    {
+        SpawnPointMarker[] all = GetComponentsInChildren<SpawnPointMarker>(false);
+        var teamMarkers = new List<SpawnPointMarker>();
+        var soloMarkers = new List<SpawnPointMarker>();
+        var anyMarkers = new List<SpawnPointMarker>();
+
+        for (int i = 0; i < all.Length; i++)
+        {
+            SpawnPointMarker m = all[i];
+            if (m == null || !m.gameObject.activeInHierarchy)
+                continue;
+
+            anyMarkers.Add(m);
+            if (m.team == team)
+                teamMarkers.Add(m);
+            if (m.team == SpawnPointMarker.SpawnTeam.Solo)
+                soloMarkers.Add(m);
+        }
+
+        List<SpawnPointMarker> chosen = teamMarkers.Count > 0
+            ? teamMarkers
+            : (soloMarkers.Count > 0 ? soloMarkers : anyMarkers);
+
+        chosen.Sort((a, b) =>
+        {
+            int idxCmp = a.spawnIndex.CompareTo(b.spawnIndex);
+            return idxCmp != 0 ? idxCmp : a.transform.GetSiblingIndex().CompareTo(b.transform.GetSiblingIndex());
+        });
+
+        return chosen;
+    }
+
+    public bool TryResolveSpawnPose(
+        int serverSpawnIndex,
+        string teamName,
+        Vector3 serverFallbackPos,
+        Quaternion serverFallbackRot,
+        Transform ignoreRoot,
+        out Vector3 resolvedPos,
+        out Quaternion resolvedRot)
+    {
+        resolvedPos = serverFallbackPos;
+        resolvedRot = serverFallbackRot;
+
+        if (!useSceneSpawnPoints)
+            return false;
+
+        SpawnPointMarker.SpawnTeam parsedTeam = ParseTeam(teamName);
+        List<SpawnPointMarker> markers = GetMarkersForTeam(parsedTeam);
+        if (markers.Count == 0)
+            return false;
+
+        SpawnPointMarker chosen = null;
+
+        // 1. Khớp đúng spawnIndex server gửi về (nếu có)
+        if (serverSpawnIndex >= 0)
+        {
+            for (int i = 0; i < markers.Count; i++)
+            {
+                if (markers[i].spawnIndex == serverSpawnIndex)
+                {
+                    chosen = markers[i];
+                    break;
+                }
+            }
+
+            if (chosen == null)
+                chosen = markers[serverSpawnIndex % markers.Count];
+        }
+
+        // 2. Fallback theo khoảng cách XZ gần điểm server gửi
+        if (chosen == null)
+        {
+            for (int i = 0; i < markers.Count; i++)
+            {
+                Vector3 p = markers[i].transform.position;
+                Vector2 deltaXZ = new Vector2(p.x - serverFallbackPos.x, p.z - serverFallbackPos.z);
+                if (deltaXZ.sqrMagnitude <= 2.25f)
+                {
+                    chosen = markers[i];
+                    break;
+                }
+            }
+        }
+
+        // 3. Fallback deterministic theo tọa độ server để không trùng vị trí nhau
+        if (chosen == null)
+        {
+            int hash = Mathf.Abs(Mathf.RoundToInt(serverFallbackPos.x * 7f + serverFallbackPos.z * 13f));
+            chosen = markers[hash % markers.Count];
+        }
+
+        float clearance = chosen.groundClearance > 0f ? chosen.groundClearance : defaultGroundClearance;
+        resolvedPos = chosen.autoSnapToGround
+            ? SnapPositionToEnvironmentFloor(chosen.transform.position, clearance, ignoreRoot)
+            : chosen.transform.position;
+        resolvedRot = Quaternion.Euler(0f, chosen.transform.eulerAngles.y, 0f);
+        return true;
+    }
+
+    public static SpawnPointMarker.SpawnTeam ParseTeam(string teamName)
+    {
+        if (string.Equals(teamName, "Red", StringComparison.OrdinalIgnoreCase))
+            return SpawnPointMarker.SpawnTeam.Red;
+        if (string.Equals(teamName, "Blue", StringComparison.OrdinalIgnoreCase))
+            return SpawnPointMarker.SpawnTeam.Blue;
+        return SpawnPointMarker.SpawnTeam.Solo;
+    }
+
+    public static Vector3 SnapPositionToEnvironmentFloor(Vector3 rawPos, float clearance, Transform ignoreRoot = null)
+    {
+        int envLayer = LayerMask.NameToLayer("Environment");
+        int mask = envLayer >= 0 ? (1 << envLayer) : ~0;
+
+        float probeY = Mathf.Max(rawPos.y + 40f, 80f);
+        Vector3 probeOrigin = new Vector3(rawPos.x, probeY, rawPos.z);
+        RaycastHit[] hits = Physics.RaycastAll(probeOrigin, Vector3.down, probeY + 80f, mask, QueryTriggerInteraction.Ignore);
+
+        if (hits != null && hits.Length > 0)
+        {
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+            // Ưu tiên mặt sàn đứng được gần với Y hiện tại của marker hoặc sàn thấp nhất đi được
+            float bestDiff = float.MaxValue;
+            Vector3 bestPoint = rawPos;
+            bool found = false;
+
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider col = hits[i].collider;
+                if (col == null) continue;
+                if (ignoreRoot != null && (col.transform == ignoreRoot || col.transform.IsChildOf(ignoreRoot)))
+                    continue;
+                if (col.GetComponentInParent<RemotePlayerIdentity>() != null)
+                    continue;
+                if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet"))
+                    continue;
+                if (Vector3.Angle(hits[i].normal, Vector3.up) > 30f)
+                    continue;
+
+                float diff = Mathf.Abs(hits[i].point.y - rawPos.y);
+                if (!found || diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestPoint = hits[i].point + Vector3.up * Mathf.Max(0.05f, clearance);
+                    found = true;
+                }
+            }
+
+            if (found)
+                return bestPoint;
+        }
+
+        return rawPos;
+    }
+}

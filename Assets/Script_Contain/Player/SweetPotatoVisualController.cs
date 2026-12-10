@@ -42,6 +42,7 @@ public class SweetPotatoVisualController : MonoBehaviour
 
     private Rigidbody _parentRb;
     private NavMeshAgent _parentAgent;
+    private Controller _parentController;
     private MaterialPropertyBlock _mpb;
 
     private Vector3 _baseLocalPos;
@@ -52,6 +53,7 @@ public class SweetPotatoVisualController : MonoBehaviour
     private float _walkPhase;
     private float _smoothedSpeedRatio;
     private Vector3 _smoothedLocalMoveDir;
+    private float _jumpSquash;
 
     private float _hitPunchAmount;
     private Vector3 _hitPunchLocalDir;
@@ -65,6 +67,7 @@ public class SweetPotatoVisualController : MonoBehaviour
         _mpb = new MaterialPropertyBlock();
         _parentRb = GetComponentInParent<Rigidbody>();
         _parentAgent = GetComponentInParent<NavMeshAgent>();
+        _parentController = GetComponentInParent<Controller>();
         _lastWorldPos = transform.position;
 
         if (bodyTransform == null)
@@ -81,9 +84,54 @@ public class SweetPotatoVisualController : MonoBehaviour
         EnsureRunDustVfx();
     }
 
+    private void OnEnable()
+    {
+        if (_parentController == null)
+            _parentController = GetComponentInParent<Controller>();
+
+        if (_parentController != null)
+        {
+            _parentController.OnJumped -= HandleJumped;
+            _parentController.OnLanded -= HandleLanded;
+            _parentController.OnJumped += HandleJumped;
+            _parentController.OnLanded += HandleLanded;
+        }
+    }
+
     private void OnDisable()
     {
+        if (_parentController != null)
+        {
+            _parentController.OnJumped -= HandleJumped;
+            _parentController.OnLanded -= HandleLanded;
+        }
+
         StopRunDust();
+    }
+
+    private void OnDestroy()
+    {
+        if (_parentController != null)
+        {
+            _parentController.OnJumped -= HandleJumped;
+            _parentController.OnLanded -= HandleLanded;
+        }
+    }
+
+    private void HandleJumped()
+    {
+        if (IsDead) return;
+        _jumpSquash = 0.22f;
+        if (runDustVfx != null)
+            runDustVfx.Emit(6);
+    }
+
+    private void HandleLanded()
+    {
+        if (IsDead) return;
+        _jumpSquash = -0.20f;
+        if (runDustVfx != null)
+            runDustVfx.Emit(6);
     }
 
     private void Update()
@@ -91,6 +139,7 @@ public class SweetPotatoVisualController : MonoBehaviour
         if (IsDead || bodyTransform == null) return;
 
         float dt = Time.deltaTime;
+        bool isGrounded = _parentController == null || _parentController.IsGrounded;
         Vector3 worldVel = MeasureHorizontalVelocity();
         float speed = worldVel.magnitude;
         float targetRatio = Mathf.Clamp01(speed / 6f);
@@ -101,22 +150,24 @@ public class SweetPotatoVisualController : MonoBehaviour
             : Vector3.zero;
         _smoothedLocalMoveDir = Vector3.Lerp(_smoothedLocalMoveDir, localMoveDir, dt * 10f);
 
-        if (_smoothedSpeedRatio > 0.03f)
+        if (isGrounded && _smoothedSpeedRatio > 0.03f)
             _walkPhase += dt * hopFrequency * (0.65f + 0.55f * _smoothedSpeedRatio);
 
-        // Hop & squash/stretch
+        // Hop & squash/stretch (ground hop paused cleanly when airborne)
         float sinHop = Mathf.Abs(Mathf.Sin(_walkPhase));
-        float hopY = sinHop * hopHeight * _smoothedSpeedRatio;
-        float squashY = Mathf.Cos(_walkPhase * 2f) * squashAmount * _smoothedSpeedRatio;
+        float hopY = isGrounded ? sinHop * hopHeight * _smoothedSpeedRatio : 0f;
+        float squashY = isGrounded ? Mathf.Cos(_walkPhase * 2f) * squashAmount * _smoothedSpeedRatio : 0f;
         float breath = Mathf.Sin(Time.time * idleBreathSpeed) * idleBreathScale * (1f - 0.5f * _smoothedSpeedRatio);
 
-        float scaleY = 1f + squashY + breath;
-        float scaleXZ = 1f - (squashY + breath) * 0.5f;
+        _jumpSquash = Mathf.Lerp(_jumpSquash, 0f, dt * 12f);
+
+        float scaleY = 1f + squashY + breath + _jumpSquash;
+        float scaleXZ = 1f - (squashY + breath) * 0.5f - (_jumpSquash * 0.45f);
 
         // Lean in movement direction + playful wobble roll
         float leanX = _smoothedLocalMoveDir.z * maxLeanAngle * _smoothedSpeedRatio;
         float leanZ = -_smoothedLocalMoveDir.x * maxLeanAngle * _smoothedSpeedRatio;
-        float wobbleZ = Mathf.Sin(_walkPhase) * wobbleRoll * _smoothedSpeedRatio;
+        float wobbleZ = isGrounded ? Mathf.Sin(_walkPhase) * wobbleRoll * _smoothedSpeedRatio : 0f;
 
         // Impact punch decay
         _hitPunchAmount = Mathf.Lerp(_hitPunchAmount, 0f, dt * 14f);
@@ -127,11 +178,11 @@ public class SweetPotatoVisualController : MonoBehaviour
         bodyTransform.localPosition = _baseLocalPos + new Vector3(0f, hopY, 0f);
         bodyTransform.localRotation = _baseLocalRot * Quaternion.Euler(leanX + punchPitch, 0f, leanZ + wobbleZ + punchRoll);
         bodyTransform.localScale = new Vector3(
-            _baseLocalScale.x * (scaleXZ + punchSquash * 0.5f),
+            _baseLocalScale.x * Mathf.Max(0.55f, scaleXZ + punchSquash * 0.5f),
             _baseLocalScale.y * Mathf.Max(0.55f, scaleY - punchSquash),
-            _baseLocalScale.z * (scaleXZ + punchSquash * 0.5f));
+            _baseLocalScale.z * Mathf.Max(0.55f, scaleXZ + punchSquash * 0.5f));
 
-        UpdateRunDustEmission(speed > 0.35f);
+        UpdateRunDustEmission(isGrounded && speed > 0.35f);
     }
 
     public void PlayHitReaction(Vector3 hitPoint, Vector3 hitDirection, bool isHeadshot = false)
@@ -195,6 +246,7 @@ public class SweetPotatoVisualController : MonoBehaviour
         IsDead = false;
         _hitPunchAmount = 0f;
         _smoothedSpeedRatio = 0f;
+        _jumpSquash = 0f;
         ClearMaterialFlash();
 
         if (bodyTransform != null)

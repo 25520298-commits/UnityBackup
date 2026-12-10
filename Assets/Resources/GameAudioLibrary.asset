@@ -1,0 +1,28 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 66825cd0c81443d4aad1495dad2d3de9, type: 3}
+  m_Name: GameAudioLibrary
+  m_EditorClassIdentifier: Assembly-CSharp::GameAudioLibrary
+  ak47FireClip: {fileID: 8300000, guid: 7ad39fc14e81c794188f9411efad8818, type: 3}
+  m16a1FireClip: {fileID: 8300000, guid: 6be1d57ebec773c46acced2c4a500fde, type: 3}
+  mp5FireClip: {fileID: 8300000, guid: 8c9eae782fec7fb43af77f92beec53e1, type: 3}
+  pistolFireClip: {fileID: 8300000, guid: 3c518a40210ae554388fa9b1f8cb06fe, type: 3}
+  shotgunFireClip: {fileID: 8300000, guid: d02389a23cfdcc042b02ca73d22497ea, type: 3}
+  sniperFireClip: {fileID: 8300000, guid: c6a160270fd2abe4d97ad69bbcb205b7, type: 3}
+  sniperAltFireClip: {fileID: 8300000, guid: 1c63359fa31fd08449423836abfeeb55, type: 3}
+  rifleSmgReloadClip: {fileID: 8300000, guid: 168f203d793f07c47b32302758c275f0, type: 3}
+  pistolReloadClip: {fileID: 8300000, guid: 1c4b95ce0488dd34bb686971fadeda09, type: 3}
+  shotgunReloadClip: {fileID: 8300000, guid: ab782d40ae260bc44b1b6848a5176fa8, type: 3}
+  sniperReloadClip: {fileID: 8300000, guid: 9a0e71711dd021c43b7ef6d9b2bca4eb, type: 3}
+  deathClip: {fileID: 8300000, guid: f281d2c9de7099b40bcf4e6745e579b8, type: 3}
+  runClip: {fileID: 8300000, guid: b37f5449d90d67c45a5ed3cde0f6c09f, type: 3}
+  uiClickClip: {fileID: 8300000, guid: 5ffd98c9fb55307438e9da6a44aa9d16, type: 3}

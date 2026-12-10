@@ -1,0 +1,11 @@
+Model Information:
+* title:	Desert Arena Environment – Low Poly Game Asset
+* source:	https://sketchfab.com/3d-models/desert-arena-environment-low-poly-game-asset-0a1aa381820e4e3e978a969c3110cefa
+* author:	PolyNest (https://sketchfab.com/polyNeast)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Desert Arena Environment – Low Poly Game Asset" (https://sketchfab.com/3d-models/desert-arena-environment-low-poly-game-asset-0a1aa381820e4e3e978a969c3110cefa) by PolyNest (https://sketchfab.com/polyNeast) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

@@ -22,6 +22,7 @@ namespace GameClient.Networking
         public const long OP_RESPAWN = NakamaManager.OP_RESPAWN;       // 4
         public const long OP_ENDED = NakamaManager.OP_ENDED;           // 5
         public const long OP_STATE_SYNC = NakamaManager.OP_STATE_SYNC; // 6
+        public const long OP_CHAT = NakamaManager.OP_CHAT;             // 8
 
         [Header("Cấu hình tìm trận mặc định")]
         [SerializeField] private string defaultMode = "deathmatch";
@@ -40,8 +41,12 @@ namespace GameClient.Networking
         [SerializeField] private Transform remotePlayersRoot;
 
         private readonly Dictionary<string, RemotePlayerState> _remotePlayers = new Dictionary<string, RemotePlayerState>();
+        private readonly Dictionary<string, RemotePlayerIdentity> _remoteIdentities = new Dictionary<string, RemotePlayerIdentity>();
+
+        public static NakamaMatchSync ActiveInstance { get; private set; }
 
         private NakamaManager _subscribedManager;
+        private MapSpawnPointsRegistry _spawnRegistry;
         private float _moveSendTimer;
         private Vector3 _lastSentPosition;
         private bool _hasLastSentPosition;
@@ -56,13 +61,21 @@ namespace GameClient.Networking
         public event Action<IUserPresence> OnOpponentJoined;
         public event Action<IUserPresence> OnOpponentLeft;
         public event Action<string, DamagePayload> OnDamageReceived;
+        public event Action<string, ShootPayload> OnShootReceived;
         public event Action<RespawnPayload> OnRespawnReceived;
         public event Action<string> OnMatchEndedRawReceived;
         public event Action<string> OnStateSyncRawReceived;
+        public event Action<ChatPayload> OnChatReceived;
 
         public bool IsInMatch => NakamaManager.Instance != null && NakamaManager.Instance.IsInMatch;
         public string LocalUserId => NakamaManager.Instance != null ? NakamaManager.Instance.LocalUserId : string.Empty;
         public string CurrentMatchId => NakamaManager.Instance != null ? NakamaManager.Instance.CurrentMatchId : string.Empty;
+
+        private void Awake()
+        {
+            ActiveInstance = this;
+            BindToNakamaManager();
+        }
 
         private void Start()
         {
@@ -82,6 +95,9 @@ namespace GameClient.Networking
 
         private void OnDestroy()
         {
+            if (ActiveInstance == this)
+                ActiveInstance = null;
+
             UnbindFromNakamaManager();
             ClearAllRemotePlayers();
         }
@@ -295,6 +311,59 @@ namespace GameClient.Networking
             }
         }
 
+        public async Task SendShootAsync(Vector3 origin, Vector3 direction, string weaponId = "rifle")
+        {
+            if (!IsInMatch || NakamaManager.Instance == null)
+                return;
+
+            Vector3 normDir = direction.sqrMagnitude > 0.0001f ? direction.normalized : Vector3.forward;
+            var shootPayload = new ShootPayload
+            {
+                userId = LocalUserId,
+                weaponId = string.IsNullOrWhiteSpace(weaponId) ? "rifle" : weaponId,
+                ox = origin.x,
+                oy = origin.y,
+                oz = origin.z,
+                dx = normDir.x,
+                dy = normDir.y,
+                dz = normDir.z
+            };
+
+            var json = JsonUtility.ToJson(shootPayload);
+            try
+            {
+                await NakamaManager.Instance.SendMatchDataAsync(OP_SHOOT, json);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[NakamaMatchSync] Gửi OP_SHOOT thất bại: {ex.Message}");
+            }
+        }
+
+        public async Task SendChatAsync(string text)
+        {
+            if (!IsInMatch || NakamaManager.Instance == null || string.IsNullOrWhiteSpace(text))
+                return;
+
+            string cleaned = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (string.IsNullOrEmpty(cleaned))
+                return;
+
+            if (cleaned.Length > 160)
+                cleaned = cleaned.Substring(0, 160);
+
+            var payload = new ChatSendPayload { text = cleaned };
+            string json = JsonUtility.ToJson(payload);
+            try
+            {
+                await NakamaManager.Instance.SendMatchDataAsync(OP_CHAT, json);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[NakamaMatchSync] Gửi OP_CHAT thất bại: {ex.Message}");
+            }
+        }
+
         // ==================== 3. XỬ LÝ CALLBACK TỪ NakamaManager (ĐÃ Ở MAIN THREAD) ====================
 
         private void HandleManagerMatchJoined(IMatch joinedMatch)
@@ -378,6 +447,17 @@ namespace GameClient.Networking
                     ApplyRemoteMovePacket(senderId, json);
                     break;
 
+                case OP_SHOOT:
+                    var shootData = JsonUtility.FromJson<ShootPayload>(json);
+                    if (shootData != null)
+                    {
+                        var shooterId = !string.IsNullOrEmpty(shootData.userId) ? shootData.userId : senderId;
+                        if (!string.IsNullOrEmpty(shooterId) && IsSelf(shooterId))
+                            return;
+                        OnShootReceived?.Invoke(shooterId, shootData);
+                    }
+                    break;
+
                 case OP_DMG:
                     var dmg = JsonUtility.FromJson<DamagePayload>(json);
                     if (dmg != null)
@@ -402,6 +482,16 @@ namespace GameClient.Networking
 
                 case OP_STATE_SYNC:
                     OnStateSyncRawReceived?.Invoke(json);
+                    break;
+
+                case OP_CHAT:
+                    var chat = JsonUtility.FromJson<ChatPayload>(json);
+                    if (chat != null)
+                    {
+                        if (string.IsNullOrEmpty(chat.userId))
+                            chat.userId = senderId;
+                        OnChatReceived?.Invoke(chat);
+                    }
                     break;
             }
         }
@@ -455,16 +545,30 @@ namespace GameClient.Networking
             if (respawn == null || string.IsNullOrEmpty(respawn.userId))
                 return;
 
-            var pos = new Vector3(respawn.x, respawn.y, respawn.z);
-            var rot = Quaternion.Euler(0f, respawn.ry, 0f);
+            ResolveSpawnPose(
+                respawn.spawnIndex,
+                respawn.team,
+                new Vector3(respawn.x, respawn.y, respawn.z),
+                Quaternion.Euler(0f, respawn.ry, 0f),
+                out Vector3 pos,
+                out Quaternion rot);
 
             if (IsSelf(respawn.userId))
             {
-                if (localPlayerTransform != null)
+                GetHit localGetHit = localPlayerTransform != null
+                    ? localPlayerTransform.GetComponent<GetHit>()
+                    : FindFirstObjectByType<GetHit>();
+
+                if (localGetHit != null)
+                {
+                    localGetHit.ApplyServerRespawn(pos, rot, respawn.hp);
+                }
+                else if (localPlayerTransform != null)
                 {
                     localPlayerTransform.SetPositionAndRotation(pos, rot);
-                    _hasLastSentPosition = false;
                 }
+
+                _hasLastSentPosition = false;
                 return;
             }
 
@@ -475,11 +579,85 @@ namespace GameClient.Networking
                 remote.Velocity = Vector3.zero;
                 remote.LastPacketTime = Time.time;
                 remote.HasReceivedMove = true;
-                if (remote.Transform != null)
+
+                if (_remoteIdentities.TryGetValue(respawn.userId, out var identity) && identity != null)
+                {
+                    identity.ApplyServerRespawn(respawn.hp, pos, rot);
+                }
+                else if (remote.Transform != null)
                 {
                     remote.Transform.SetPositionAndRotation(pos, rot);
                 }
             }
+        }
+
+        public void ResolveSpawnPose(
+            int spawnIndex,
+            string team,
+            Vector3 rawPos,
+            Quaternion rawRot,
+            out Vector3 resolvedPos,
+            out Quaternion resolvedRot)
+        {
+            if (_spawnRegistry == null)
+                _spawnRegistry = FindFirstObjectByType<MapSpawnPointsRegistry>();
+
+            if (_spawnRegistry != null &&
+                _spawnRegistry.TryResolveSpawnPose(spawnIndex, team, rawPos, rawRot, localPlayerTransform, out resolvedPos, out resolvedRot))
+            {
+                return;
+            }
+
+            resolvedPos = SnapSpawnToGround(rawPos);
+            resolvedRot = rawRot;
+        }
+
+        public Vector3 SnapSpawnToGround(Vector3 rawPos)
+        {
+            // 1. Ưu tiên điểm spawn đã được kiểm chứng sàn trong MapSpawnPoints / Map1SpawnPoints (nếu khớp XZ)
+            GameObject spawnRoot = GameObject.Find("MapSpawnPoints") ?? GameObject.Find("Map1SpawnPoints");
+            if (spawnRoot != null)
+            {
+                Transform rootTr = spawnRoot.transform;
+                for (int i = 0; i < rootTr.childCount; i++)
+                {
+                    Transform marker = rootTr.GetChild(i);
+                    Vector2 deltaXZ = new Vector2(marker.position.x - rawPos.x, marker.position.z - rawPos.z);
+                    if (deltaXZ.sqrMagnitude <= 2.25f)
+                        return marker.position;
+                }
+            }
+
+            return MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(rawPos, 0.35f, localPlayerTransform);
+        }
+
+        public bool TryGetRemotePlayer(string userId, out RemotePlayerIdentity identity)
+        {
+            identity = null;
+            if (string.IsNullOrWhiteSpace(userId))
+                return false;
+
+            if (_remoteIdentities.TryGetValue(userId, out identity) && identity != null)
+                return true;
+
+            if (_remotePlayers.TryGetValue(userId, out var remote) && remote.Transform != null)
+            {
+                identity = remote.Transform.GetComponent<RemotePlayerIdentity>();
+                if (identity != null)
+                {
+                    _remoteIdentities[userId] = identity;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public Transform GetRemotePlayerTransform(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return null;
+            return _remotePlayers.TryGetValue(userId, out var remote) ? remote.Transform : null;
         }
 
         private void InterpolateRemotePlayers()
@@ -510,6 +688,12 @@ namespace GameClient.Networking
             if (string.IsNullOrWhiteSpace(userId) || targetTransform == null)
                 return;
 
+            var identity = targetTransform.GetComponent<RemotePlayerIdentity>();
+            if (identity != null)
+            {
+                _remoteIdentities[userId] = identity;
+            }
+
             if (_remotePlayers.TryGetValue(userId, out var existing))
             {
                 existing.Transform = targetTransform;
@@ -533,22 +717,33 @@ namespace GameClient.Networking
             {
                 CreateRemotePlayerEntry(presence.UserId, presence.Username);
             }
+            else if (_remoteIdentities.TryGetValue(presence.UserId, out var existingId) && existingId != null)
+            {
+                existingId.SyncStateFromServer(existingId.CurrentHp, presence.Username);
+            }
         }
 
         private RemotePlayerState CreateRemotePlayerEntry(string userId, string username)
         {
+            string resolvedName = string.IsNullOrWhiteSpace(username) ? userId : username;
             Transform spawnedTransform = null;
             if (remotePlayerPrefab != null)
             {
                 var instance = Instantiate(remotePlayerPrefab, remotePlayersRoot);
-                instance.name = $"RemotePlayer_{username}_{userId}";
                 spawnedTransform = instance.transform;
+
+                var identity = instance.GetComponent<RemotePlayerIdentity>();
+                if (identity == null)
+                    identity = instance.AddComponent<RemotePlayerIdentity>();
+
+                identity.Initialize(userId, resolvedName);
+                _remoteIdentities[userId] = identity;
             }
 
             var entry = new RemotePlayerState
             {
                 UserId = userId,
-                Username = string.IsNullOrWhiteSpace(username) ? userId : username,
+                Username = resolvedName,
                 Transform = spawnedTransform
             };
 
@@ -567,6 +762,7 @@ namespace GameClient.Networking
             }
 
             _remotePlayers.Remove(userId);
+            _remoteIdentities.Remove(userId);
         }
 
         private void ClearAllRemotePlayers()
@@ -583,6 +779,7 @@ namespace GameClient.Networking
             }
 
             _remotePlayers.Clear();
+            _remoteIdentities.Clear();
         }
 
         private bool IsSelf(string userId)
@@ -643,11 +840,42 @@ namespace GameClient.Networking
         public sealed class RespawnPayload
         {
             public string userId;
+            public string team;
             public int hp;
             public float x;
             public float y;
             public float z;
             public float ry;
+            public int spawnIndex = -1;
+        }
+
+        [Serializable]
+        public sealed class ShootPayload
+        {
+            public string userId;
+            public string weaponId;
+            public float ox;
+            public float oy;
+            public float oz;
+            public float dx;
+            public float dy;
+            public float dz;
+        }
+
+        [Serializable]
+        private sealed class ChatSendPayload
+        {
+            public string text;
+        }
+
+        [Serializable]
+        public sealed class ChatPayload
+        {
+            public string userId;
+            public string username;
+            public string team;
+            public string text;
+            public long sentAtUnix;
         }
     }
 }

@@ -14,6 +14,15 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/TestPlace.unity
     guid: 99c9720ab356a0642a771bea13969a05
+  - enabled: 1
+    path: Assets/Scenes/Map_DesertArena.unity
+    guid: 9737465b648c5ef44a7e40c864afaf32
+  - enabled: 1
+    path: Assets/Scenes/Map_CSDeathmatch.unity
+    guid: d3974753a425af945a1a4485f6bc831c
+  - enabled: 1
+    path: Assets/Scenes/Map1.unity
+    guid: fd63bfb4deb3d08469f3f63823948b6a
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
   m_UseUCBPForAssetBundles: 0

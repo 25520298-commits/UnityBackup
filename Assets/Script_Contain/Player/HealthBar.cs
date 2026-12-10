@@ -42,6 +42,22 @@ public class HealthBar : MonoBehaviour
         UpdateHealthText();
     }
 
+    // Đặt trực tiếp giá trị máu chuẩn từ Server (PvP Multiplayer)
+    public void SetHealth(float health)
+    {
+        if (maxHealth <= 0f)
+            maxHealth = Mathf.Max(100f, health);
+
+        currentHealth = Mathf.Clamp(health, 0f, maxHealth);
+        if (slider != null)
+        {
+            slider.maxValue = maxHealth;
+            slider.value = currentHealth;
+        }
+
+        UpdateHealthText();
+    }
+
     private void UpdateHealthText()
     {
         if (healthText != null)
