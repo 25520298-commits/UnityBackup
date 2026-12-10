@@ -14,11 +14,13 @@ public class GameHubController : ControllerBase
 {
     private readonly GameHubService _gameHub;
     private readonly GameDbContext _db;
+    private readonly AppDbContext _appDb;
 
-    public GameHubController(GameHubService gameHub, GameDbContext db)
+    public GameHubController(GameHubService gameHub, GameDbContext db, AppDbContext appDb)
     {
         _gameHub = gameHub;
         _db = db;
+        _appDb = appDb;
     }
 
     public record CreateMatchRequest(
@@ -131,12 +133,71 @@ public class GameHubController : ControllerBase
     [Authorize]
     [HttpGet("leaderboard")]
     public async Task<IActionResult> GetLeaderboard(
-        [FromQuery] int seasonId,
-        [FromQuery] string queueType = "Ranked",
+        [FromQuery] int seasonId = 0,
+        [FromQuery] string queueType = "deathmatch",
         [FromQuery] int limit = 50,
         CancellationToken ct = default)
     {
-        var rows = await _gameHub.GetTopLeaderboardAsync(seasonId, queueType.Trim(), limit, ct);
-        return Ok(rows);
+        var normalizedQueue = string.IsNullOrWhiteSpace(queueType) ? "deathmatch" : queueType.Trim();
+        var clampedLimit = Math.Clamp(limit, 1, 100);
+
+        Season? season = seasonId > 0
+            ? await _db.Seasons.AsNoTracking().FirstOrDefaultAsync(s => s.SeasonId == seasonId, ct)
+            : await _db.Seasons.AsNoTracking().Where(s => s.IsActive).OrderByDescending(s => s.SeasonId).FirstOrDefaultAsync(ct)
+              ?? await _db.Seasons.AsNoTracking().OrderByDescending(s => s.SeasonId).FirstOrDefaultAsync(ct);
+
+        if (season == null)
+        {
+            return Ok(new
+            {
+                seasonId = 0,
+                seasonName = "Season 1",
+                queueType = normalizedQueue,
+                entries = Array.Empty<object>()
+            });
+        }
+
+        var normalizedLower = normalizedQueue.ToLowerInvariant();
+        var ratings = await _db.PlayerRatings
+            .AsNoTracking()
+            .Where(r => r.SeasonId == season.SeasonId && r.QueueType.ToLower() == normalizedLower)
+            .OrderByDescending(r => r.Rating)
+            .ThenByDescending(r => r.Wins)
+            .Take(clampedLimit)
+            .ToListAsync(ct);
+
+        var userIdKeys = ratings.Select(r => r.UserId.ToString()).Distinct().ToList();
+        var userMap = userIdKeys.Count > 0
+            ? await _appDb.Users
+                .AsNoTracking()
+                .Where(u => userIdKeys.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, ct)
+            : new Dictionary<string, User>();
+
+        var entries = ratings
+            .Select((r, index) =>
+            {
+                userMap.TryGetValue(r.UserId.ToString(), out var user);
+                return new
+                {
+                    rank = index + 1,
+                    userId = r.UserId,
+                    username = user?.Username ?? $"Player_{r.UserId}",
+                    nakamaUserId = user?.NakamaUserId?.ToString() ?? string.Empty,
+                    rating = r.Rating,
+                    wins = r.Wins,
+                    losses = r.Losses,
+                    winStreak = r.WinStreak
+                };
+            })
+            .ToList();
+
+        return Ok(new
+        {
+            seasonId = season.SeasonId,
+            seasonName = season.Name,
+            queueType = normalizedQueue,
+            entries
+        });
     }
 }
