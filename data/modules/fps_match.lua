@@ -1,7 +1,7 @@
 local nk = require("nakama")
 
 -- ============================================================================
--- OpCode Contract (Thống nhất 1..8 với Unity NakamaManager & NakamaMatchSync)
+-- OpCode Contract (Thống nhất 1..10 với Unity NakamaManager & NakamaMatchSync)
 -- ============================================================================
 local OP_MOVE         = 1
 local OP_SHOOT        = 2
@@ -12,9 +12,13 @@ local OP_STATE_SYNC   = 6
 local OP_PLAYER_READY = 7
 local OP_CHAT         = 8
 local OP_BUY          = 9
+local OP_EQUIP        = 10
 
 local CHAT_COOLDOWN_TICKS = 16  -- ~0.8s ở 20 TPS để chống spam chat
 local CHAT_MAX_LENGTH     = 160
+local CHAT_MAX_BYTES      = 480 -- ~160 ký tự UTF-8
+local CHAT_BURST          = 3
+local CHAT_REFILL_TICKS   = 20
 
 -- ============================================================================
 -- Match Phases & Round-Based Tactical Economy Constants
@@ -43,6 +47,8 @@ local LATE_JOIN_CUTOFF_TICKS      = 60 * TICK_RATE   -- Không mở thêm late-j
 local STARTING_MONEY       = 1000
 local MAX_MONEY            = 16000
 local KILL_REWARD          = 300
+local HEADSHOT_KILL_BONUS  = 100
+local BUY_COOLDOWN_TICKS   = 2
 local WIN_ROUND_BASE       = 2500
 local WIN_STREAK_STEP      = 300
 local WIN_STREAK_MAX_BONUS = 900   -- Chuỗi thắng tối đa: $2500 -> $2800 -> $3100 -> $3400
@@ -69,12 +75,45 @@ local ASSIST_WINDOW_TICKS = 10 * TICK_RATE
 
 -- Bảng vũ khí chuẩn phía Server (không tin sát thương client gửi lên)
 local WEAPONS = {
-    rifle   = { baseDamage = 25, headshotMultiplier = 2.0, minIntervalTicks = 2, maxRange = 220 },
-    smg     = { baseDamage = 18, headshotMultiplier = 1.8, minIntervalTicks = 1, maxRange = 150 },
-    pistol  = { baseDamage = 20, headshotMultiplier = 2.0, minIntervalTicks = 3, maxRange = 160 },
-    sniper  = { baseDamage = 70, headshotMultiplier = 1.5, minIntervalTicks = 15, maxRange = 420 },
-    shotgun = { baseDamage = 45, headshotMultiplier = 1.5, minIntervalTicks = 10, maxRange = 80  }
+    ak47          = { class = "rifle",   price = 2700, baseDamage = 38,  headshotMultiplier = 2.5, fireIntervalSec = 0.098, maxRange = 500, maxTargetsPerShot = 1, spreadDeg = 0.75 },
+    m16a1         = { class = "rifle",   price = 2900, baseDamage = 30,  headshotMultiplier = 2.2, fireIntervalSec = 0.085, maxRange = 500, maxTargetsPerShot = 1, spreadDeg = 0.75 },
+    hk_mp5        = { class = "smg",     price = 1500, baseDamage = 20,  headshotMultiplier = 1.8, fireIntervalSec = 0.072, maxRange = 500, maxTargetsPerShot = 1, spreadDeg = 0.75 },
+    fn_five_seven = { class = "pistol",  price = 500,  baseDamage = 28,  headshotMultiplier = 2.2, fireIntervalSec = 0.136, maxRange = 500, maxTargetsPerShot = 1, spreadDeg = 0.75 },
+    shotgun       = { class = "shotgun", price = 1800, baseDamage = 48,  headshotMultiplier = 1.8, fireIntervalSec = 0.66,  maxRange = 150, maxTargetsPerShot = 3, spreadDeg = 16.0 },
+    barrett_m82a1 = { class = "sniper",  price = 4750, baseDamage = 110, headshotMultiplier = 2.5, fireIntervalSec = 0.98,  maxRange = 500, maxTargetsPerShot = 1, spreadDeg = 0.5  }
 }
+
+local WEAPON_ALIASES = {
+    ak47 = "ak47", m16a1 = "m16a1", hk_mp5 = "hk_mp5", mp5 = "hk_mp5",
+    fn_five_seven = "fn_five_seven", shotgun = "shotgun", barrett_m82a1 = "barrett_m82a1",
+    rifle = "ak47", smg = "hk_mp5", pistol = "fn_five_seven", sniper = "barrett_m82a1"
+}
+local WEAPON_CLASSES = { rifle = true, smg = true, pistol = true, shotgun = true, sniper = true }
+local DEFAULT_WEAPON = "fn_five_seven"
+
+local WEAPON_SWITCH_TICKS = 6
+local SHOT_BURST_TOKENS   = 2
+local SHOT_VALID_TICKS    = 60
+local DAMAGE_BURST_TOKENS = 3
+
+-- Hình học nhân vật đồng bộ với RemotePlayer.prefab (scale = 5) & Player (scale = 5)
+local BODY_CENTER_Y       = 5.25
+local BODY_RADIUS         = 3.2
+local HEAD_CENTER_Y       = 9.60
+local HEAD_RADIUS         = 2.6
+local MUZZLE_HEIGHT_Y     = 3.0
+local MUZZLE_MAX_OFFSET   = 16.0
+local LAG_BASE_TOLERANCE  = 1.2
+local LAG_SECONDS         = 0.2
+local OCCLUDER_SHRINK     = 0.15
+
+local MAP_OCCLUDERS = {}
+do
+    local ok_occ, occ_data = pcall(require, "map_occluders")
+    if ok_occ and type(occ_data) == "table" then
+        MAP_OCCLUDERS = occ_data
+    end
+end
 
 -- Cửa hàng Shop PvP (khớp giá với WeaponData assets trong Unity)
 local SHOP_ITEMS = {
@@ -404,7 +443,7 @@ end
 -- ============================================================================
 -- Outbox + Sync kết quả trận đấu sang ASP.NET Core GameBackend
 -- ============================================================================
-local function save_and_push_match_result(match_id, state, forfeit_winner_uid, forfeit_winner_team)
+local function save_and_push_match_result(context, match_id, state, forfeit_winner_uid, forfeit_winner_team)
     if state.result_synced or state.result_saved then
         return state.last_winner_uid, state.last_scoreboard, state.result_synced, state.last_mmr_results
     end
@@ -529,13 +568,19 @@ local function save_and_push_match_result(match_id, state, forfeit_winner_uid, f
 
     -- 2. Gọi HTTP đồng bộ sang GameBackend (timeout ngắn 4000ms tránh block match_loop quá lâu)
     local mmr_results = nil
-    if INTERNAL_SYNC_KEY == "" then
+    local env = (type(context) == "table" and type(context.env) == "table") and context.env or {}
+    local backend_url = (type(env.GAME_BACKEND_URL) == "string" and env.GAME_BACKEND_URL ~= "")
+        and env.GAME_BACKEND_URL or GAME_BACKEND_URL
+    local sync_key = (type(env.INTERNAL_SYNC_KEY) == "string" and env.INTERNAL_SYNC_KEY ~= "")
+        and env.INTERNAL_SYNC_KEY or INTERNAL_SYNC_KEY
+
+    if sync_key == "" then
         nk.logger_error("Thiếu INTERNAL_SYNC_KEY; kết quả trận " .. match_id .. " đã được giữ trong Outbox.")
     else
-        local url = string.gsub(GAME_BACKEND_URL, "/+$", "") .. "/api/internal/sync/match-result"
+        local url = string.gsub(backend_url, "/+$", "") .. "/api/internal/sync/match-result"
         local headers = {
             ["Content-Type"] = "application/json",
-            ["X-Server-Key"] = INTERNAL_SYNC_KEY
+            ["X-Server-Key"] = sync_key
         }
         local body = nk.json_encode(sync_payload)
 
@@ -589,7 +634,7 @@ local function transition_to_ended(context, dispatcher, state, forfeit_winner_ui
     update_label(dispatcher, state)
 
     local winner_uid, scoreboard, mmr_synced, mmr_results =
-        save_and_push_match_result(context.match_id, state, forfeit_winner_uid, forfeit_winner_team)
+        save_and_push_match_result(context, context.match_id, state, forfeit_winner_uid, forfeit_winner_team)
     dispatcher.broadcast_message(OP_ENDED, nk.json_encode({
         matchId = context.match_id,
         gameMode = state.game_mode,
@@ -628,6 +673,13 @@ local function start_new_round(dispatcher, state, tick)
             pl.spawn_shield_ticks = 0
             pl.recent_attackers = {}
             pl.survived_last_round = false
+            pl.last_shot = nil
+            pl.shot_tokens = SHOT_BURST_TOKENS
+            pl.damage_tokens = DAMAGE_BURST_TOKENS
+            pl.last_damage_tick = -100
+            pl.last_shoot_tick = -100
+            pl.move_speed = 0
+            pl.weapon_switch_tick = -100
             pl.pos = pick_safe_spawn(state, pl.team, uid, used_indices)
             pl.last_move_tick = tick
 
@@ -646,6 +698,8 @@ local function start_new_round(dispatcher, state, tick)
         end
     end
 
+    nk.logger_info(string.format("[fps_match] Round %d/%d started on %s (%d players)",
+        state.current_round, state.rounds_to_win or ROUNDS_TO_WIN, tostring(state.map_name), count_table_keys(state.presences)))
     broadcast_match_state(dispatcher, state, nil)
     update_label(dispatcher, state)
 end
@@ -715,6 +769,8 @@ local function finish_round(context, dispatcher, state, winner_uid, winner_team,
     state.phase = PHASE_ROUND_END
     state.round_end_ticks = ROUND_END_TICKS
 
+    nk.logger_info(string.format("[fps_match] Round %d finished -> winner=%s (%s)",
+        state.current_round or 1, tostring(winner_name), tostring(state.last_round_reason)))
     broadcast_match_state(dispatcher, state, nil)
     update_label(dispatcher, state)
 end
@@ -942,6 +998,14 @@ function M.match_join(context, dispatcher, tick, state, presences)
                 last_shoot_tick = -100,
                 last_damage_tick = -100,
                 last_chat_tick = -100,
+                last_buy_tick = -100,
+                chat_tokens = CHAT_BURST,
+                shot_tokens = SHOT_BURST_TOKENS,
+                damage_tokens = DAMAGE_BURST_TOKENS,
+                weapon_switch_tick = -100,
+                last_shot = nil,
+                move_speed = 0,
+                rejected_hits = 0,
                 recent_attackers = {},
                 pos = spawn_pos
             }
@@ -986,10 +1050,12 @@ function M.match_leave(context, dispatcher, tick, state, presences)
             end
             if red_online == 0 and blue_online > 0 then
                 state.team_scores.Blue = math.max(state.team_scores.Blue or 0, state.rounds_to_win or ROUNDS_TO_WIN)
+                nk.logger_info("[fps_match] OpponentLeft -> Team Blue wins by forfeit")
                 transition_to_ended(context, dispatcher, state, nil, "Blue", "OpponentLeft")
                 return state
             elseif blue_online == 0 and red_online > 0 then
                 state.team_scores.Red = math.max(state.team_scores.Red or 0, state.rounds_to_win or ROUNDS_TO_WIN)
+                nk.logger_info("[fps_match] OpponentLeft -> Team Red wins by forfeit")
                 transition_to_ended(context, dispatcher, state, nil, "Red", "OpponentLeft")
                 return state
             end
@@ -998,6 +1064,8 @@ function M.match_leave(context, dispatcher, tick, state, presences)
             if remaining_uid ~= nil and state.players[remaining_uid] ~= nil then
                 local pl = state.players[remaining_uid]
                 pl.round_wins = math.max(pl.round_wins or 0, state.rounds_to_win or ROUNDS_TO_WIN)
+                nk.logger_info(string.format("[fps_match] OpponentLeft -> %s (%s) wins by forfeit",
+                    tostring(pl.username), tostring(remaining_uid)))
                 transition_to_ended(context, dispatcher, state, remaining_uid, nil, "OpponentLeft")
                 return state
             end
@@ -1015,6 +1083,225 @@ function M.match_leave(context, dispatcher, tick, state, presences)
     end
     update_label(dispatcher, state)
     return state
+end
+
+local function lag_tolerance(target)
+    local speed = math.min(target.move_speed or 0, MAX_MOVE_SPEED)
+    return LAG_BASE_TOLERANCE + speed * LAG_SECONDS
+end
+
+local function clean_key(raw)
+    if type(raw) ~= "string" then return nil end
+    return string.lower((raw:gsub("^%s+", ""):gsub("%s+$", "")))
+end
+
+local function resolve_weapon_id(raw)
+    local key = clean_key(raw)
+    return key and WEAPON_ALIASES[key] or nil
+end
+
+local function vec(x, y, z) return { x = x, y = y, z = z } end
+local function vsub(a, b) return vec(a.x - b.x, a.y - b.y, a.z - b.z) end
+local function vdot(a, b) return a.x * b.x + a.y * b.y + a.z * b.z end
+
+local function point_ray_distance(origin, dir, p)
+    local op = vsub(p, origin)
+    local t = vdot(op, dir)
+    local cx = origin.x + dir.x * t
+    local cy = origin.y + dir.y * t
+    local cz = origin.z + dir.z * t
+    local dx, dy, dz = p.x - cx, p.y - cy, p.z - cz
+    return math.sqrt(dx * dx + dy * dy + dz * dz), t
+end
+
+local function rotate_by_inverse(qx, qy, qz, qw, v)
+    local ux, uy, uz = -qx, -qy, -qz
+    local tx = 2 * (uy * v.z - uz * v.y)
+    local ty = 2 * (uz * v.x - ux * v.z)
+    local tz = 2 * (ux * v.y - uy * v.x)
+    return vec(
+        v.x + qw * tx + (uy * tz - uz * ty),
+        v.y + qw * ty + (uz * tx - ux * tz),
+        v.z + qw * tz + (ux * ty - uy * tx)
+    )
+end
+
+local function segment_hits_box(p0, p1, box)
+    local center = vec(box[1], box[2], box[3])
+    local hx = math.max(0, box[4] - OCCLUDER_SHRINK)
+    local hy = math.max(0, box[5] - OCCLUDER_SHRINK)
+    local hz = math.max(0, box[6] - OCCLUDER_SHRINK)
+    if hx <= 0 or hy <= 0 or hz <= 0 then return false end
+
+    local qx, qy, qz, qw = box[7] or 0, box[8] or 0, box[9] or 0, box[10] or 1
+    local a = rotate_by_inverse(qx, qy, qz, qw, vsub(p0, center))
+    local b = rotate_by_inverse(qx, qy, qz, qw, vsub(p1, center))
+
+    if math.abs(a.x) <= hx and math.abs(a.y) <= hy and math.abs(a.z) <= hz then
+        return false
+    end
+
+    local d = vsub(b, a)
+    local tmin, tmax = 0.0, 1.0
+    local axes = { { a.x, d.x, hx }, { a.y, d.y, hy }, { a.z, d.z, hz } }
+    for i = 1, 3 do
+        local s, dd, h = axes[i][1], axes[i][2], axes[i][3]
+        if math.abs(dd) < 1e-9 then
+            if s < -h or s > h then return false end
+        else
+            local t1 = (-h - s) / dd
+            local t2 = (h - s) / dd
+            if t1 > t2 then t1, t2 = t2, t1 end
+            if t1 > tmin then tmin = t1 end
+            if t2 < tmax then tmax = t2 end
+            if tmin > tmax then return false end
+        end
+    end
+    return tmin < 0.98
+end
+
+local function has_line_of_sight(map_name, p0, p1)
+    local boxes = MAP_OCCLUDERS[map_name]
+    if type(boxes) ~= "table" then return true end
+    for i = 1, #boxes do
+        if segment_hits_box(p0, p1, boxes[i]) then
+            return false
+        end
+    end
+    return true
+end
+
+local function normalize_dir(x, y, z)
+    if not (is_finite_number(x) and is_finite_number(y) and is_finite_number(z)) then return nil end
+    local len = math.sqrt(x * x + y * y + z * z)
+    if len < 1e-4 then return nil end
+    return vec(x / len, y / len, z / len)
+end
+
+local function equip_weapon(player, weapon_id, tick)
+    if weapon_id == nil or WEAPONS[weapon_id] == nil then return false end
+    if not (player.owned_weapons and player.owned_weapons[weapon_id]) then return false end
+    if player.equipped_weapon ~= weapon_id then
+        player.equipped_weapon = weapon_id
+    end
+    return true
+end
+
+local function equip_by_class(player, raw_class, tick)
+    local cls = clean_key(raw_class)
+    if cls == nil then return end
+    if not WEAPON_CLASSES[cls] then
+        local id = resolve_weapon_id(cls)
+        if id then equip_weapon(player, id, tick) end
+        return
+    end
+    local current = WEAPONS[player.equipped_weapon]
+    if current and current.class == cls then return end
+    for _, id in ipairs(owned_weapons_array(player)) do
+        if WEAPONS[id] and WEAPONS[id].class == cls then
+            equip_weapon(player, id, tick)
+            return
+        end
+    end
+end
+
+local function resolve_attacker_weapon(player, claimed_weapon_id)
+    local owned = player.owned_weapons or { fn_five_seven = true }
+    local key = clean_key(claimed_weapon_id)
+    if key ~= nil then
+        if WEAPONS[key] ~= nil and owned[key] == true then
+            player.equipped_weapon = key
+            return key, WEAPONS[key]
+        end
+        if WEAPON_CLASSES[key] then
+            local cur = WEAPONS[player.equipped_weapon]
+            if cur ~= nil and cur.class == key and owned[player.equipped_weapon] == true then
+                return player.equipped_weapon, cur
+            end
+            for _, id in ipairs(owned_weapons_array(player)) do
+                if WEAPONS[id] ~= nil and WEAPONS[id].class == key then
+                    player.equipped_weapon = id
+                    return id, WEAPONS[id]
+                end
+            end
+        else
+            local alias_id = WEAPON_ALIASES[key]
+            if alias_id ~= nil and WEAPONS[alias_id] ~= nil and owned[alias_id] == true then
+                player.equipped_weapon = alias_id
+                return alias_id, WEAPONS[alias_id]
+            end
+        end
+    end
+
+    local eq_id = player.equipped_weapon
+    if eq_id ~= nil and WEAPONS[eq_id] ~= nil and owned[eq_id] == true then
+        return eq_id, WEAPONS[eq_id]
+    end
+    return DEFAULT_WEAPON, WEAPONS[DEFAULT_WEAPON]
+end
+
+local function sanitize_chat(text)
+    if type(text) ~= "string" then return nil end
+    text = text:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if #text > CHAT_MAX_BYTES then
+        text = text:sub(1, CHAT_MAX_BYTES)
+        local i = #text
+        while i > 0 do
+            local b = text:byte(i)
+            if b < 0x80 then break end
+            if b >= 0xC0 then
+                local need = (b >= 0xF0 and 4) or (b >= 0xE0 and 3) or 2
+                if #text - i + 1 < need then text = text:sub(1, i - 1) end
+                break
+            end
+            i = i - 1
+        end
+    end
+    if text == "" then return nil end
+    return text
+end
+
+local function validate_hit(state, shooter, target, claimed_headshot, tick)
+    local shot = shooter.last_shot
+    if shot == nil then return false, false, "no_shot" end
+    if tick - shot.tick > SHOT_VALID_TICKS then return false, false, "shot_expired" end
+    if shot.hits[target.userId] then return false, false, "duplicate_hit" end
+
+    local weapon = WEAPONS[shot.weapon_id]
+    if weapon == nil then return false, false, "bad_weapon" end
+    if shot.hit_count >= weapon.maxTargetsPerShot then return false, false, "too_many_targets" end
+
+    local tp = target.pos or {}
+    if not (is_finite_number(tp.x) and is_finite_number(tp.y) and is_finite_number(tp.z)) then
+        return false, false, "bad_target_pos"
+    end
+
+    local body = vec(tp.x, tp.y + BODY_CENTER_Y, tp.z)
+    local head = vec(tp.x, tp.y + HEAD_CENTER_Y, tp.z)
+    local d_body, t_body = point_ray_distance(shot.origin, shot.dir, body)
+    local d_head, t_head = point_ray_distance(shot.origin, shot.dir, head)
+
+    local t_near = math.min(t_body, t_head)
+    if t_near < -1.0 then return false, false, "behind_shooter" end
+    if t_near > weapon.maxRange + 5 then return false, false, "out_of_range" end
+
+    local spread_tan = math.tan(math.rad(weapon.spreadDeg))
+    local lag = lag_tolerance(target)
+    local tol_body = BODY_RADIUS + lag + math.max(0, t_body) * spread_tan
+    local tol_head = HEAD_RADIUS + lag + math.max(0, t_head) * spread_tan
+    local body_on_ray = d_body <= tol_body
+    local head_on_ray = d_head <= tol_head
+    if not body_on_ray and not head_on_ray then return false, false, "off_ray" end
+
+    local body_visible = body_on_ray and has_line_of_sight(state.map_name, shot.origin, body)
+    local head_visible = head_on_ray and has_line_of_sight(state.map_name, shot.origin, head)
+    if not body_visible and not head_visible then return false, false, "blocked_by_wall" end
+
+    local is_headshot = (claimed_headshot == true) and head_visible and (d_head <= d_body + 0.35)
+
+    shot.hits[target.userId] = true
+    shot.hit_count = shot.hit_count + 1
+    return true, is_headshot, nil
 end
 
 local function decode_match_json(raw_data)
@@ -1050,7 +1337,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
         local max_empty = (state.phase ~= PHASE_WAITING) and EMPTY_IN_PROGRESS_TICKS or EMPTY_WAITING_TICKS
         if state.phase == PHASE_ENDED or state.empty_ticks >= max_empty then
             if has_match_activity(state) and not state.result_saved then
-                save_and_push_match_result(context.match_id, state)
+                save_and_push_match_result(context, context.match_id, state)
             end
             return nil
         end
@@ -1116,53 +1403,64 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                     broadcast_match_state(dispatcher, state, nil)
                 end
 
+            elseif msg.op_code == OP_EQUIP then
+                local ok, eq_data = decode_match_json(msg.data)
+                if ok and type(eq_data) == "table" then
+                    equip_weapon(sender_player, resolve_weapon_id(eq_data.weaponId), tick)
+                end
+
             elseif msg.op_code == OP_BUY then
                 local ok, buy_data = decode_match_json(msg.data)
                 if ok and type(buy_data) == "table" then
                     local item_type = tostring(buy_data.itemType or "")
                     local item_id = tostring(buy_data.itemId or "")
 
-                    if sender_player.hp <= 0 then
+                    if (tick - (sender_player.last_buy_tick or -100)) < BUY_COOLDOWN_TICKS then
+                        send_buy_response(dispatcher, msg.sender, sender_player, false, item_type, item_id, "Mua quá nhanh. Thử lại sau.")
+                    elseif sender_player.hp <= 0 then
                         send_buy_response(dispatcher, msg.sender, sender_player, false, item_type, item_id, "Bạn đã bị hạ trong round này.")
                     elseif not is_buy_window_open(state) then
                         send_buy_response(dispatcher, msg.sender, sender_player, false, item_type, item_id, "Đã hết thời gian mua đồ! Chờ Round sau.")
-                    elseif item_type == "armor" then
-                        local cur_armor = sender_player.armor or 0
-                        if cur_armor >= ARMOR_MAX then
-                            send_buy_response(dispatcher, msg.sender, sender_player, false, "armor", "tactical_armor", "Giáp đã đầy (50/50)!")
-                        else
-                            local cost = (cur_armor > 0) and ARMOR_REPAIR_PRICE or ARMOR_PRICE
-                            if (sender_player.money or 0) < cost then
-                                send_buy_response(dispatcher, msg.sender, sender_player, false, "armor", "tactical_armor",
-                                    string.format("Không đủ tiền! Cần $%d.", cost))
+                    else
+                        sender_player.last_buy_tick = tick
+                        if item_type == "armor" then
+                            local cur_armor = sender_player.armor or 0
+                            if cur_armor >= ARMOR_MAX then
+                                send_buy_response(dispatcher, msg.sender, sender_player, false, "armor", "tactical_armor", "Giáp đã đầy (50/50)!")
                             else
-                                sender_player.money = sender_player.money - cost
-                                sender_player.armor = ARMOR_MAX
-                                send_buy_response(dispatcher, msg.sender, sender_player, true, "armor", "tactical_armor",
-                                    string.format("Đã trang bị Giáp (+50 AP) [-$%d]", cost))
-                                broadcast_match_state(dispatcher, state, nil)
+                                local cost = (cur_armor > 0) and ARMOR_REPAIR_PRICE or ARMOR_PRICE
+                                if (sender_player.money or 0) < cost then
+                                    send_buy_response(dispatcher, msg.sender, sender_player, false, "armor", "tactical_armor",
+                                        string.format("Không đủ tiền! Cần $%d.", cost))
+                                else
+                                    sender_player.money = sender_player.money - cost
+                                    sender_player.armor = ARMOR_MAX
+                                    send_buy_response(dispatcher, msg.sender, sender_player, true, "armor", "tactical_armor",
+                                        string.format("Đã trang bị Giáp (+50 AP) [-$%d]", cost))
+                                    broadcast_match_state(dispatcher, state, nil)
+                                end
                             end
-                        end
-                    elseif item_type == "weapon" then
-                        local shop_entry = SHOP_ITEMS[item_id]
-                        if shop_entry == nil then
-                            send_buy_response(dispatcher, msg.sender, sender_player, false, "weapon", item_id, "Vũ khí không tồn tại trong Shop.")
-                        else
-                            sender_player.owned_weapons = sender_player.owned_weapons or { fn_five_seven = true }
-                            if sender_player.owned_weapons[item_id] == true then
-                                sender_player.equipped_weapon = item_id
-                                send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id, "Đã chuyển sang " .. item_id)
-                                broadcast_match_state(dispatcher, state, nil)
-                            elseif (sender_player.money or 0) < shop_entry.price then
-                                send_buy_response(dispatcher, msg.sender, sender_player, false, "weapon", item_id,
-                                    string.format("Không đủ tiền! Cần $%d.", shop_entry.price))
+                        elseif item_type == "weapon" then
+                            local shop_entry = SHOP_ITEMS[item_id]
+                            if shop_entry == nil then
+                                send_buy_response(dispatcher, msg.sender, sender_player, false, "weapon", item_id, "Vũ khí không tồn tại trong Shop.")
                             else
-                                sender_player.money = sender_player.money - shop_entry.price
-                                sender_player.owned_weapons[item_id] = true
-                                sender_player.equipped_weapon = item_id
-                                send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id,
-                                    string.format("Đã mua %s [-$%d]", item_id, shop_entry.price))
-                                broadcast_match_state(dispatcher, state, nil)
+                                sender_player.owned_weapons = sender_player.owned_weapons or { fn_five_seven = true }
+                                if sender_player.owned_weapons[item_id] == true then
+                                    equip_weapon(sender_player, item_id, tick)
+                                    send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id, "Đã chuyển sang " .. item_id)
+                                    broadcast_match_state(dispatcher, state, nil)
+                                elseif (sender_player.money or 0) < shop_entry.price then
+                                    send_buy_response(dispatcher, msg.sender, sender_player, false, "weapon", item_id,
+                                        string.format("Không đủ tiền! Cần $%d.", shop_entry.price))
+                                else
+                                    sender_player.money = sender_player.money - shop_entry.price
+                                    sender_player.owned_weapons[item_id] = true
+                                    equip_weapon(sender_player, item_id, tick)
+                                    send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id,
+                                        string.format("Đã mua %s [-$%d]", item_id, shop_entry.price))
+                                    broadcast_match_state(dispatcher, state, nil)
+                                end
                             end
                         end
                     end
@@ -1199,6 +1497,8 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                 ry = is_finite_number(pos.ry) and pos.ry or 0,
                                 t = is_finite_number(pos.t) and pos.t or 0
                             }
+                            local inst_speed = (dt_sec <= 2.0) and math.min(dist / dt_sec, MAX_MOVE_SPEED) or 0
+                            sender_player.move_speed = 0.6 * (sender_player.move_speed or 0) + 0.4 * inst_speed
                             sender_player.pos = sanitized
                             sender_player.last_move_tick = tick
 
@@ -1214,17 +1514,16 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                 end
 
             elseif msg.op_code == OP_SHOOT and state.phase == PHASE_IN_PROGRESS then
-                if sender_player.hp > 0 and (tick - sender_player.last_shoot_tick) >= 1 then
+                if sender_player.hp > 0 and (tick - (sender_player.last_shoot_tick or -100)) >= 1 then
                     local ok, shot = decode_match_json(msg.data)
                     if ok and type(shot) == "table" then
                         sender_player.last_shoot_tick = tick
-                        local weapon_id = (type(shot.weaponId) == "string" and WEAPONS[shot.weaponId] ~= nil)
-                            and shot.weaponId or "rifle"
+                        local _, weapon = resolve_attacker_weapon(sender_player, shot.weaponId)
                         local sanitized_shot = {
                             userId = sender_id,
-                            weaponId = weapon_id,
+                            weaponId = weapon.class,
                             ox = is_finite_number(shot.ox) and shot.ox or sender_player.pos.x,
-                            oy = is_finite_number(shot.oy) and shot.oy or sender_player.pos.y,
+                            oy = is_finite_number(shot.oy) and shot.oy or (sender_player.pos.y + MUZZLE_HEIGHT_Y),
                             oz = is_finite_number(shot.oz) and shot.oz or sender_player.pos.z,
                             dx = is_finite_number(shot.dx) and shot.dx or 0,
                             dy = is_finite_number(shot.dy) and shot.dy or 0,
@@ -1257,29 +1556,45 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                         and target.spawn_shield_ticks <= 0
                         and sender_player.hp > 0 then
 
-                        local weapon_id = (type(dmg_data.weaponId) == "string" and WEAPONS[dmg_data.weaponId] ~= nil)
-                            and dmg_data.weaponId or "rifle"
-                        local weapon = WEAPONS[weapon_id]
+                        local _, weapon = resolve_attacker_weapon(sender_player, dmg_data.weaponId)
 
-                        local fire_ok = (tick - sender_player.last_damage_tick) >= weapon.minIntervalTicks
+                        local elapsed_sec = math.max(0, (tick - (sender_player.last_damage_tick or tick)) / TICK_RATE)
+                        local effective_interval = math.max(0.04, (weapon.fireIntervalSec or 0.1) * 0.70)
+                        sender_player.damage_tokens = math.min(
+                            DAMAGE_BURST_TOKENS,
+                            (sender_player.damage_tokens or DAMAGE_BURST_TOKENS) + elapsed_sec / effective_interval
+                        )
+
+                        local fire_ok = sender_player.damage_tokens >= 1.0
                         local dist = distance_3d(sender_player.pos, target.pos)
-                        local range_ok = dist <= (weapon.maxRange + 15)
+                        local range_ok = dist <= (weapon.maxRange + 25)
 
-                        if fire_ok and range_ok then
+                        local los_ok = true
+                        local map_boxes = MAP_OCCLUDERS[state.map_name]
+                        if type(map_boxes) == "table" and #map_boxes > 0 then
+                            local sp = sender_player.pos or {}
+                            local tp = target.pos or {}
+                            if is_finite_number(sp.x) and is_finite_number(sp.y) and is_finite_number(sp.z)
+                                and is_finite_number(tp.x) and is_finite_number(tp.y) and is_finite_number(tp.z) then
+                                local eye = vec(sp.x, sp.y + HEAD_CENTER_Y * 0.85, sp.z)
+                                local body = vec(tp.x, tp.y + BODY_CENTER_Y, tp.z)
+                                local head = vec(tp.x, tp.y + HEAD_CENTER_Y, tp.z)
+                                los_ok = has_line_of_sight(state.map_name, eye, body) or has_line_of_sight(state.map_name, eye, head)
+                            end
+                        end
+
+                        if not fire_ok or not range_ok or not los_ok then
+                            sender_player.rejected_hits = (sender_player.rejected_hits or 0) + 1
+                            local reject_reason = not fire_ok and "rate_limit" or (not range_ok and "out_of_range" or "blocked_by_wall")
+                            nk.logger_warn(string.format("[fps_match] reject hit %s -> %s (%s, dist=%.1f, tokens=%.2f)",
+                                tostring(sender_id), tostring(target_id), reject_reason, dist, tonumber(sender_player.damage_tokens) or 0))
+                        else
+                            sender_player.damage_tokens = sender_player.damage_tokens - 1
                             sender_player.last_damage_tick = tick
                             local is_headshot = (dmg_data.isHeadshot == true) or (dmg_data.hitZone == "head")
-                            local raw_damage
-                            if type(dmg_data.weaponId) == "string" and WEAPONS[dmg_data.weaponId] ~= nil then
-                                raw_damage = weapon.baseDamage
-                                if is_headshot then
-                                    raw_damage = math.floor(weapon.baseDamage * weapon.headshotMultiplier)
-                                end
-                            elseif tonumber(dmg_data.damage) ~= nil then
-                                raw_damage = math.floor(clamp(tonumber(dmg_data.damage), 1, 100))
-                            elseif is_headshot then
-                                raw_damage = 100
-                            else
-                                raw_damage = weapon.baseDamage
+                            local raw_damage = weapon.baseDamage
+                            if is_headshot then
+                                raw_damage = math.floor(weapon.baseDamage * weapon.headshotMultiplier)
                             end
 
                             -- Xử lý Giáp: +50 AP, giảm 35% sát thương, có thể bể khi hết giáp
@@ -1303,9 +1618,13 @@ function M.match_loop(context, dispatcher, tick, state, messages)
 
                             if killed then
                                 sender_player.kills = sender_player.kills + 1
-                                sender_player.money = math.min(MAX_MONEY, (sender_player.money or 0) + KILL_REWARD)
+                                local reward = KILL_REWARD + (is_headshot and HEADSHOT_KILL_BONUS or 0)
+                                sender_player.money = math.min(MAX_MONEY, (sender_player.money or 0) + reward)
                                 target.deaths = target.deaths + 1
                                 target.respawn_ticks = 0
+                                target.armor = 0
+                                nk.logger_info(string.format("[fps_match] Kill: %s -> %s (%s, dmg=%d, hs=%s)",
+                                    tostring(sender_player.username), tostring(target.username), tostring(weapon.class), hp_damage, tostring(is_headshot)))
 
                                 for assist_uid, hit_tick in pairs(target.recent_attackers) do
                                     if assist_uid ~= sender_id and (tick - hit_tick) <= ASSIST_WINDOW_TICKS then
@@ -1324,7 +1643,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                 attackerId = sender_id,
                                 targetId = target_id,
                                 targetUserId = target_id,
-                                weaponId = weapon_id,
+                                weaponId = weapon.class,
                                 hitZone = is_headshot and "head" or "body",
                                 isHeadshot = is_headshot,
                                 damage = hp_damage,
@@ -1352,24 +1671,22 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                 end
 
             elseif msg.op_code == OP_CHAT then
-                if (tick - (sender_player.last_chat_tick or -100)) >= CHAT_COOLDOWN_TICKS then
+                local elapsed = tick - (sender_player.last_chat_tick or tick)
+                sender_player.chat_tokens = math.min(CHAT_BURST,
+                    (sender_player.chat_tokens or CHAT_BURST) + elapsed / CHAT_REFILL_TICKS)
+                sender_player.last_chat_tick = tick
+                if sender_player.chat_tokens >= 1 then
                     local ok, chat_data = decode_match_json(msg.data)
-                    if ok and type(chat_data) == "table" and type(chat_data.text) == "string" then
-                        local clean = string.gsub(chat_data.text, "[\r\n]+", " ")
-                        clean = string.match(clean, "^%s*(.-)%s*$") or ""
-                        if clean ~= "" then
-                            if #clean > CHAT_MAX_LENGTH then
-                                clean = string.sub(clean, 1, CHAT_MAX_LENGTH)
-                            end
-                            sender_player.last_chat_tick = tick
-                            dispatcher.broadcast_message(OP_CHAT, nk.json_encode({
-                                userId = sender_id,
-                                username = sender_player.username or sender_id,
-                                team = sender_player.team or "Solo",
-                                text = clean,
-                                sentAtUnix = os.time()
-                            }))
-                        end
+                    local clean = (ok and type(chat_data) == "table") and sanitize_chat(chat_data.text) or nil
+                    if clean ~= nil then
+                        sender_player.chat_tokens = sender_player.chat_tokens - 1
+                        dispatcher.broadcast_message(OP_CHAT, nk.json_encode({
+                            userId = sender_id,
+                            username = sender_player.username or sender_id,
+                            team = sender_player.team or "Solo",
+                            text = clean,
+                            sentAtUnix = os.time()
+                        }))
                     end
                 end
             end
@@ -1396,7 +1713,7 @@ end
 
 function M.match_terminate(context, dispatcher, tick, state, grace_seconds)
     if state ~= nil and has_match_activity(state) and not state.result_saved then
-        save_and_push_match_result(context.match_id, state)
+        save_and_push_match_result(context, context.match_id, state)
     end
     return nil
 end
