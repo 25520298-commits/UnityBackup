@@ -16,7 +16,7 @@ public class Match
     public string GameMode { get; set; } = string.Empty;
     public string MapName { get; set; } = string.Empty;
     public string Status { get; set; } = MatchStatuses.Pending;
-    public int? WinnerUserId { get; set; }
+    public string? WinnerUserId { get; set; }
     public DateTime StartedAt { get; set; }
     public DateTime? EndedAt { get; set; }
     public string? MetadataJson { get; set; }
@@ -28,7 +28,7 @@ public class MatchParticipant
 {
     public long MatchParticipantId { get; set; }
     public Guid MatchId { get; set; }
-    public int UserId { get; set; }
+    public string UserId { get; set; } = string.Empty;
     public string Team { get; set; } = "Solo";
     public int Score { get; set; }
     public int Kills { get; set; }
@@ -55,7 +55,7 @@ public class Season
 
 public class PlayerRating
 {
-    public int UserId { get; set; }
+    public string UserId { get; set; } = string.Empty;
     public int SeasonId { get; set; }
     public string QueueType { get; set; } = "Ranked";
     public int Rating { get; set; } = 1000;
@@ -81,7 +81,7 @@ public class ChatMessage
 {
     public long MessageId { get; set; }
     public Guid ChannelId { get; set; }
-    public int SenderUserId { get; set; }
+    public string SenderUserId { get; set; } = string.Empty;
     public string Content { get; set; } = string.Empty;
     public bool IsDeleted { get; set; }
     public DateTime CreatedAt { get; set; }

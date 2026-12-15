@@ -37,6 +37,7 @@ public class GameDbContext : DbContext
             entity.Property(m => m.GameMode).HasMaxLength(32).IsRequired();
             entity.Property(m => m.MapName).HasMaxLength(64).IsRequired();
             entity.Property(m => m.Status).HasMaxLength(20).HasDefaultValue(MatchStatuses.Pending).IsRequired();
+            entity.Property(m => m.WinnerUserId).HasMaxLength(16);
             entity.Property(m => m.StartedAt).HasDefaultValueSql("NOW()");
             // PostgreSQL yêu cầu dấu ngoặc kép "..." cho tên cột phân biệt hoa/thường trong partial index filter
             entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("\"ExternalMatchId\" IS NOT NULL");
@@ -48,6 +49,7 @@ public class GameDbContext : DbContext
         modelBuilder.Entity<MatchParticipant>(entity =>
         {
             entity.HasKey(p => p.MatchParticipantId);
+            entity.Property(p => p.UserId).HasMaxLength(16).IsRequired();
             entity.Property(p => p.Team).HasMaxLength(16).HasDefaultValue("Solo").IsRequired();
             entity.Property(p => p.JoinedAt).HasDefaultValueSql("NOW()");
             entity.HasOne(p => p.Match)
@@ -72,6 +74,7 @@ public class GameDbContext : DbContext
         modelBuilder.Entity<PlayerRating>(entity =>
         {
             entity.HasKey(r => new { r.UserId, r.SeasonId, r.QueueType });
+            entity.Property(r => r.UserId).HasMaxLength(16).IsRequired();
             entity.Property(r => r.QueueType).HasMaxLength(32).IsRequired();
             entity.Property(r => r.Rating).HasDefaultValue(1000);
             entity.Property(r => r.UpdatedAt).HasDefaultValueSql("NOW()");
@@ -98,6 +101,7 @@ public class GameDbContext : DbContext
         modelBuilder.Entity<ChatMessage>(entity =>
         {
             entity.HasKey(msg => msg.MessageId);
+            entity.Property(msg => msg.SenderUserId).HasMaxLength(16).IsRequired();
             entity.Property(msg => msg.Content).HasMaxLength(1000).IsRequired();
             entity.Property(msg => msg.CreatedAt).HasDefaultValueSql("NOW()");
             entity.HasOne(msg => msg.Channel)

@@ -75,8 +75,10 @@ namespace GameBackend.Migrations.Game
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
 
-                    b.Property<int>("SenderUserId")
-                        .HasColumnType("integer");
+                    b.Property<string>("SenderUserId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.HasKey("MessageId");
 
@@ -131,8 +133,9 @@ namespace GameBackend.Migrations.Game
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("Pending");
 
-                    b.Property<int?>("WinnerUserId")
-                        .HasColumnType("integer");
+                    b.Property<string>("WinnerUserId")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.HasKey("MatchId");
 
@@ -193,8 +196,10 @@ namespace GameBackend.Migrations.Game
                         .HasColumnType("character varying(16)")
                         .HasDefaultValue("Solo");
 
-                    b.Property<int>("UserId")
-                        .HasColumnType("integer");
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.HasKey("MatchParticipantId");
 
@@ -208,8 +213,9 @@ namespace GameBackend.Migrations.Game
 
             modelBuilder.Entity("GameBackend.Models.PlayerRating", b =>
                 {
-                    b.Property<int>("UserId")
-                        .HasColumnType("integer");
+                    b.Property<string>("UserId")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.Property<int>("SeasonId")
                         .HasColumnType("integer");

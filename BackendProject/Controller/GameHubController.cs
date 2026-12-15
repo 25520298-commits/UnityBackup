@@ -27,13 +27,13 @@ public class GameHubController : ControllerBase
         string? ExternalMatchId,
         string GameMode,
         string MapName,
-        List<int>? PlayerUserIds);
+        List<string>? PlayerUserIds);
 
     public record CompleteMatchRequest(
         Guid MatchId,
         int SeasonId,
         string QueueType,
-        int? WinnerUserId,
+        string? WinnerUserId,
         List<ParticipantResultDto> Results);
 
     [InternalServerKey]
@@ -63,8 +63,12 @@ public class GameHubController : ControllerBase
 
         if (request.PlayerUserIds is { Count: > 0 })
         {
-            foreach (var userId in request.PlayerUserIds.Distinct())
+            foreach (var rawUserId in request.PlayerUserIds
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase))
             {
+                var userId = rawUserId.Length > 16 ? rawUserId[..16] : rawUserId;
                 match.Participants.Add(new GameBackend.Models.MatchParticipant
                 {
                     UserId = userId,
@@ -166,7 +170,7 @@ public class GameHubController : ControllerBase
             .Take(clampedLimit)
             .ToListAsync(ct);
 
-        var userIdKeys = ratings.Select(r => r.UserId.ToString()).Distinct().ToList();
+        var userIdKeys = ratings.Select(r => r.UserId).Distinct().ToList();
         var userMap = userIdKeys.Count > 0
             ? await _appDb.Users
                 .AsNoTracking()
@@ -177,7 +181,7 @@ public class GameHubController : ControllerBase
         var entries = ratings
             .Select((r, index) =>
             {
-                userMap.TryGetValue(r.UserId.ToString(), out var user);
+                userMap.TryGetValue(r.UserId, out var user);
                 return new
                 {
                     rank = index + 1,
