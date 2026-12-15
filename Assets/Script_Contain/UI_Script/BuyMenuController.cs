@@ -162,6 +162,7 @@ public class BuyMenuController : MonoBehaviour
 
         if (_playerGetHit != null && _playerGetHit.IsDead)
             return;
+        ApplyThemeAndTitle();
         if (_matchBridge != null && _matchBridge.MatchEnded)
             return;
 
@@ -191,6 +192,34 @@ public class BuyMenuController : MonoBehaviour
             _shooting.CancelReload();
             _shooting.canFire = false;
         }
+    }
+
+    // [UI/UX FIX] Tiêu đề & màu theo theme: "TRAINING ARMORY" chỉ dùng ở Training Ground,
+    // thanh chỉ số dùng cam san hô (#F69476) thay vì xanh lá.
+    private static Color ThemeCoral => UITheme.AccentCoral;
+    private bool _themeApplied;
+
+    private void ApplyThemeAndTitle()
+    {
+        Transform title = transform.Find("Title");
+        if (title == null)
+        {
+            foreach (var t in GetComponentsInChildren<TextMeshProUGUI>(true))
+                if (t.gameObject.name == "Title") { title = t.transform; break; }
+        }
+        if (title != null)
+        {
+            var tmp = title.GetComponent<TextMeshProUGUI>();
+            if (tmp != null)
+                tmp.text = (_inventory != null && _inventory.IsPvPMode) ? "KHO TRANG BỊ" : "KHO TRANG BỊ TÂN BINH";
+        }
+
+        if (_themeApplied) return;
+        _themeApplied = true;
+        if (moneyText != null) moneyText.color = UITheme.AccentHoney; // [T6] tiền = vàng mật
+        Image[] bars = { damageBarFill, accuracyBarFill, fireRateBarFill, bulletSpeedBarFill };
+        for (int i = 0; i < bars.Length; i++)
+            if (bars[i] != null) bars[i].color = ThemeCoral;
     }
 
     public void CloseBuyMenu()
@@ -280,7 +309,7 @@ public class BuyMenuController : MonoBehaviour
     public void ClearWeaponStats()
     {
         if (statWeaponNameText != null)
-            statWeaponNameText.text = "Hover a weapon to inspect stats";
+            statWeaponNameText.text = "Chọn vũ khí để xem chỉ số";
         SetBar(damageBarFill, damageValueText, 0f, "-");
         SetBar(accuracyBarFill, accuracyValueText, 0f, "-");
         SetBar(fireRateBarFill, fireRateValueText, 0f, "-");
@@ -299,7 +328,7 @@ public class BuyMenuController : MonoBehaviour
         // Gear utility items
         if (gearColumn != null)
         {
-            _armorCard = CreateGearCard(gearColumn, $"${WeaponInventory.ArmorPrice:N0}", "Tactical Armor", "+50 AP • Giảm 35% sát thương (Có thể bể)", () =>
+            _armorCard = CreateGearCard(gearColumn, $"${WeaponInventory.ArmorPrice:N0}", "Giáp Vỏ", "+50 AP • Giảm 35% sát thương (có thể vỡ)", () =>
             {
                 if (_inventory != null && _inventory.TryBuyArmor(out string feedback))
                 {
@@ -387,20 +416,20 @@ public class BuyMenuController : MonoBehaviour
         {
             if (isPvP)
             {
-                string buyState = _inventory.CanOpenPvPBuyWindow() ? "BUY OPEN" : "BUY CLOSED";
+                string buyState = _inventory.CanOpenPvPBuyWindow() ? "MỞ MUA" : "ĐÓNG MUA";
                 string streakSuffix = string.Empty;
                 if (_matchBridge != null)
                 {
                     if (_matchBridge.LocalWinStreak >= 2)
-                        streakSuffix = $" • WIN STREAK x{_matchBridge.LocalWinStreak}";
+                        streakSuffix = $" · CHUỖI THẮNG x{_matchBridge.LocalWinStreak}";
                     else if (_matchBridge.LocalLossStreak >= 2)
-                        streakSuffix = $" • LOSS BONUS x{_matchBridge.LocalLossStreak}";
+                        streakSuffix = $" · THƯỞNG THUA x{_matchBridge.LocalLossStreak}";
                 }
-                modeBadgeText.text = $"R{(_matchBridge != null ? Mathf.Max(1, _matchBridge.CurrentRound) : 1)} • {buyState}{streakSuffix}";
+                modeBadgeText.text = $"R{(_matchBridge != null ? Mathf.Max(1, _matchBridge.CurrentRound) : 1)} · {buyState}{streakSuffix}";
             }
             else
             {
-                modeBadgeText.text = _inventory.freeTrainingMode ? "TRAINING FREE-BUY" : "ECONOMY MODE";
+                modeBadgeText.text = _inventory.freeTrainingMode ? "SÂN TẬP · MUA MIỄN PHÍ" : "CHẾ ĐỘ KINH TẾ";
             }
         }
 
@@ -412,8 +441,8 @@ public class BuyMenuController : MonoBehaviour
                 ? "FULL"
                 : ((!isPvP && _inventory.freeTrainingMode) ? "FREE" : $"${cost:N0}");
             string sub = curArmor >= WeaponInventory.MaxArmor
-                ? $"Đang có {curArmor}/{WeaponInventory.MaxArmor} AP • Giảm 35% ST"
-                : $"+50 AP (Hiện tại: {curArmor}/50) • Giảm 35% ST";
+                ? $"Đang có {curArmor}/{WeaponInventory.MaxArmor} AP • Giảm 35% sát thương"
+                : $"+50 AP (hiện có {curArmor}/50) • Giảm 35% sát thương";
             _armorCard.UpdateGearState(priceLbl, sub, curArmor >= WeaponInventory.MaxArmor);
         }
 

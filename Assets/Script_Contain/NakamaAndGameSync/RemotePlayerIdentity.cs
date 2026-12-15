@@ -23,6 +23,7 @@ public class RemotePlayerIdentity : MonoBehaviour
     [SerializeField] private bool createOverheadHud = true;
     [SerializeField] private float hudLocalHeight = 2.65f;
     [SerializeField] private float hudWorldScale = 0.008f;
+    private static Sprite _whiteSprite;
 
     [Header("Optional Pre-wired Visuals")]
     [SerializeField] private SweetPotatoVisualController visualController;
@@ -106,6 +107,8 @@ public class RemotePlayerIdentity : MonoBehaviour
             {
                 _hudRoot.rotation = Quaternion.LookRotation(lookDir.normalized, Vector3.up);
             }
+
+            _hudRoot.localScale = Vector3.one * hudWorldScale;
         }
     }
 
@@ -314,14 +317,22 @@ public class RemotePlayerIdentity : MonoBehaviour
             _nameText = existing.GetComponentInChildren<TextMeshProUGUI>(true);
             Transform fillTr = existing.Find("HpBg/HpFill");
             if (fillTr != null)
+            {
                 _hpFillImage = fillTr.GetComponent<Image>();
+                if (_hpFillImage != null && _hpFillImage.sprite == null)
+                    _hpFillImage.sprite = GetWhiteSprite();
+            }
             Transform armorBgTr = existing.Find("ArmorBg");
             if (armorBgTr != null)
             {
                 _armorBgObject = armorBgTr.gameObject;
                 Transform armorFillTr = armorBgTr.Find("ArmorFill");
                 if (armorFillTr != null)
+                {
                     _armorFillImage = armorFillTr.GetComponent<Image>();
+                    if (_armorFillImage != null && _armorFillImage.sprite == null)
+                        _armorFillImage.sprite = GetWhiteSprite();
+                }
             }
             return;
         }
@@ -355,6 +366,8 @@ public class RemotePlayerIdentity : MonoBehaviour
         _nameText.fontSize = 24f;
         _nameText.fontStyle = FontStyles.Bold;
         _nameText.color = Color.white;
+        _nameText.outlineWidth = 0.22f;               // [UI/UX FIX] viền tối cho dễ đọc trên nền sáng
+        _nameText.outlineColor = new Color32(18, 11, 7, 230);
         _nameText.textWrappingMode = TextWrappingModes.NoWrap;
         _nameText.raycastTarget = false;
 
@@ -378,6 +391,7 @@ public class RemotePlayerIdentity : MonoBehaviour
         armorFillRect.offsetMin = new Vector2(1.5f, 1.5f);
         armorFillRect.offsetMax = new Vector2(-1.5f, -1.5f);
         _armorFillImage = armorFillGo.GetComponent<Image>();
+        _armorFillImage.sprite = GetWhiteSprite();
         _armorFillImage.color = new Color(0.220f, 0.741f, 0.973f, 1f);
         _armorFillImage.type = Image.Type.Filled;
         _armorFillImage.fillMethod = Image.FillMethod.Horizontal;
@@ -406,6 +420,7 @@ public class RemotePlayerIdentity : MonoBehaviour
         fillRect.offsetMin = new Vector2(2f, 2f);
         fillRect.offsetMax = new Vector2(-2f, -2f);
         _hpFillImage = fillGo.GetComponent<Image>();
+        _hpFillImage.sprite = GetWhiteSprite();
         _hpFillImage.color = new Color(0.92f, 0.28f, 0.25f, 1f);
         _hpFillImage.type = Image.Type.Filled;
         _hpFillImage.fillMethod = Image.FillMethod.Horizontal;
@@ -437,12 +452,26 @@ public class RemotePlayerIdentity : MonoBehaviour
         {
             float armorRatio = maxArmor > 0 ? Mathf.Clamp01((float)currentArmor / maxArmor) : 0f;
             _armorFillImage.fillAmount = armorRatio;
+            _armorFillImage.rectTransform.anchorMax = new Vector2(armorRatio, 1f);
         }
 
         if (_hpFillImage != null)
         {
             float ratio = maxHp > 0 ? Mathf.Clamp01((float)currentHp / maxHp) : 0f;
             _hpFillImage.fillAmount = ratio;
+            _hpFillImage.rectTransform.anchorMax = new Vector2(ratio, 1f);
         }
+    }
+
+    private static Sprite GetWhiteSprite()
+    {
+        if (_whiteSprite == null)
+        {
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, Color.white);
+            tex.Apply();
+            _whiteSprite = Sprite.Create(tex, new Rect(0f, 0f, 1f, 1f), new Vector2(0.5f, 0.5f));
+        }
+        return _whiteSprite;
     }
 }

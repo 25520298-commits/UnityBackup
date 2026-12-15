@@ -209,13 +209,13 @@ public class WeaponInventory : MonoBehaviour
 
             if (!alreadyOwned && !CanOpenPvPBuyWindow())
             {
-                feedback = "Đã hết thời gian mua đồ! Chờ Round sau.";
+                feedback = "Đã hết giờ mua trang bị.";
                 return false;
             }
 
             if (!alreadyOwned && currentMoney < weapon.price)
             {
-                feedback = $"Không đủ tiền! Cần ${weapon.price:N0}.";
+                feedback = $"Thiếu ${weapon.price - currentMoney:N0} để mua.";
                 return false;
             }
 
@@ -233,7 +233,7 @@ public class WeaponInventory : MonoBehaviour
             if (_matchBridge != null)
                 _ = _matchBridge.RequestServerBuyAsync("weapon", key);
 
-            feedback = alreadyOwned ? $"Đã chuyển: {weapon.weaponName}" : $"Đã mua: {weapon.weaponName} (-${weapon.price:N0})";
+            feedback = alreadyOwned ? $"Đã chuyển sang {weapon.weaponName}." : $"Đã mua {weapon.weaponName} · −${weapon.price:N0}";
             return true;
         }
 
@@ -241,7 +241,7 @@ public class WeaponInventory : MonoBehaviour
         {
             if (currentMoney < weapon.price)
             {
-                feedback = $"Không đủ tiền! Cần ${weapon.price:N0}.";
+                feedback = $"Thiếu ${weapon.price - currentMoney:N0} để mua.";
                 return false;
             }
             currentMoney -= weapon.price;
@@ -277,13 +277,13 @@ public class WeaponInventory : MonoBehaviour
         {
             if (!CanOpenPvPBuyWindow())
             {
-                feedback = "Đã hết thời gian mua đồ! Chờ Round sau.";
+                feedback = "Đã hết giờ mua trang bị.";
                 return false;
             }
 
             if (currentMoney < cost)
             {
-                feedback = $"Không đủ tiền! Cần ${cost:N0}.";
+                feedback = $"Thiếu ${cost - currentMoney:N0} để mua.";
                 return false;
             }
 
@@ -305,7 +305,7 @@ public class WeaponInventory : MonoBehaviour
         {
             if (currentMoney < cost)
             {
-                feedback = $"Không đủ tiền! Cần ${cost:N0}.";
+                feedback = $"Thiếu ${cost - currentMoney:N0} để mua.";
                 return false;
             }
             currentMoney -= cost;
@@ -372,6 +372,11 @@ public class WeaponInventory : MonoBehaviour
         CurrentWeapon = weapon;
         _shooting.EquipWeapon(weapon);
         OnWeaponEquipped?.Invoke(weapon);
+
+        // [SECURITY FIX] Server tự giữ vũ khí đang cầm -> báo mỗi lần đổi súng trong trận PvP
+        var sync = GameClient.Networking.NakamaMatchSync.ActiveInstance;
+        if (IsPvPMode && sync != null && sync.IsInMatch)
+            _ = sync.SendEquipAsync(NormalizeWeaponKey(weapon));
     }
 
     private WeaponData FindWeaponById(string weaponId)

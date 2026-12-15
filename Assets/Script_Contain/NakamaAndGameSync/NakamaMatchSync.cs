@@ -24,6 +24,7 @@ namespace GameClient.Networking
         public const long OP_STATE_SYNC = NakamaManager.OP_STATE_SYNC; // 6
         public const long OP_CHAT = NakamaManager.OP_CHAT;             // 8
         public const long OP_BUY = NakamaManager.OP_BUY;               // 9
+        public const long OP_EQUIP = NakamaManager.OP_EQUIP;           // 10
 
         [Header("Cấu hình tìm trận mặc định")]
         [SerializeField] private string defaultMode = "deathmatch";
@@ -365,6 +366,26 @@ namespace GameClient.Networking
             catch (Exception ex)
             {
                 Debug.LogWarning($"[NakamaMatchSync] Gửi OP_CHAT thất bại: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// [SECURITY FIX] Báo server khẩu súng đang cầm. Server dùng giá trị này
+        /// (không dùng weaponId gửi kèm OP_DAMAGE) để tính sát thương và tốc độ bắn.
+        /// </summary>
+        public async Task SendEquipAsync(string weaponId)
+        {
+            if (!IsInMatch || NakamaManager.Instance == null || string.IsNullOrWhiteSpace(weaponId))
+                return;
+
+            string json = JsonUtility.ToJson(new EquipPayload { weaponId = weaponId.Trim() });
+            try
+            {
+                await NakamaManager.Instance.SendMatchDataAsync(OP_EQUIP, json);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[NakamaMatchSync] Gửi OP_EQUIP thất bại: {ex.Message}");
             }
         }
 
@@ -938,6 +959,12 @@ namespace GameClient.Networking
             public string team;
             public string text;
             public long sentAtUnix;
+        }
+
+        [Serializable]
+        private sealed class EquipPayload
+        {
+            public string weaponId;
         }
 
         [Serializable]

@@ -292,6 +292,10 @@ public class GetHit : MonoBehaviour
             {
                 rb.linearVelocity = Vector3.zero;
                 rb.angularVelocity = Vector3.zero;
+                // [UI/UX FIX] Collider bị tắt khi chết -> nếu Rigidbody vẫn chịu trọng lực thì
+                // nhân vật (và camera bám theo) rơi xuyên sàn. Đóng băng tại chỗ cho tới khi hồi sinh.
+                _wasKinematicBeforeDeath = rb.isKinematic;
+                rb.isKinematic = true;
             }
         }
 
@@ -350,6 +354,9 @@ public class GetHit : MonoBehaviour
         Debug.Log("<color=green>[Player] Đã hồi sinh!</color>");
     }
 
+    // [UI/UX FIX] Trạng thái kinematic trước khi chết, để trả lại khi hồi sinh
+    private bool _wasKinematicBeforeDeath;
+
     private void RestoreAliveState(Vector3 targetPos, Quaternion targetRot, float targetHp)
     {
         EnsureInitialized();
@@ -357,6 +364,7 @@ public class GetHit : MonoBehaviour
         Rigidbody rb = GetComponent<Rigidbody>();
         if (rb != null)
         {
+            rb.isKinematic = _wasKinematicBeforeDeath;
             rb.position = targetPos;
             rb.rotation = targetRot;
             rb.linearVelocity = Vector3.zero;

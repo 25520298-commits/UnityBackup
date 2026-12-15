@@ -30,8 +30,24 @@ public class HealthBar : MonoBehaviour
         EnsureArmorAndMoneyStrip();
     }
 
+    // [UI/UX FIX] Ẩn khung máu/giáp/tiền khi Buy menu mở (trước đây bị chữ "[B/ESC] Close" đè lên)
+    private CanvasGroup _hudGroup;
+
+    private void UpdateVisibilityUnderBuyMenu()
+    {
+        if (_hudGroup == null)
+        {
+            Transform host = transform.parent != null ? transform.parent : transform;
+            _hudGroup = host.GetComponent<CanvasGroup>();
+            if (_hudGroup == null) _hudGroup = host.gameObject.AddComponent<CanvasGroup>();
+        }
+        float target = BuyMenuController.IsBuyMenuOpen ? 0f : 1f;
+        _hudGroup.alpha = Mathf.MoveTowards(_hudGroup.alpha, target, Time.unscaledDeltaTime * 8f);
+    }
+
     private void Update()
     {
+        UpdateVisibilityUnderBuyMenu();
         if (_brokenFlashText != null && _brokenFlashTimer > 0f)
         {
             _brokenFlashTimer -= Time.unscaledDeltaTime;
@@ -127,7 +143,8 @@ public class HealthBar : MonoBehaviour
         if (_moneyText != null)
         {
             string buyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
-            _moneyText.text = $"${_currentMoney:N0}  •  [{buyKey}] SHOP";
+            _moneyText.text = $"${_currentMoney:N0}  ·  [{buyKey}] MUA ĐỒ";
+            _moneyText.color = UITheme.AccentHoney; // [T6] tiền = vàng mật (design token)
         }
     }
 

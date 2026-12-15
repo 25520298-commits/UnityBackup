@@ -83,8 +83,10 @@ public class MainMenuUI : MonoBehaviour
                 nameToDisplay = "Guest";
             }
 
-            usernameText.text = "Welcome, " + nameToDisplay;
+            usernameText.text = "Chào, " + nameToDisplay;
         }
+
+        BuildLeagueBrand();
 
         // 3. Khởi tạo Matchmaking Overlay
         CacheBackgroundMenuButtons();
@@ -232,7 +234,7 @@ public class MainMenuUI : MonoBehaviour
     {
         _isCancelling = true;
         SetPopupButtonsInteractable(false);
-        SetStatusText("Switching to Solo Test (1P)...");
+        SetStatusText("Đang chuyển sang chơi thử 1 người...");
 
         try
         {
@@ -269,8 +271,8 @@ public class MainMenuUI : MonoBehaviour
         UpdateTimerLabel(0);
         UpdatePlayersLabel(0, _targetMinPlayers);
         SetStatusText(_targetMinPlayers <= 1
-            ? "Creating Solo Test match (Random Map)..."
-            : "Searching for players (Random Map)...");
+            ? "Đang tạo trận chơi thử (map ngẫu nhiên)..."
+            : "Đang tìm người chơi (map ngẫu nhiên)...");
 
         GameAudioManager.EnsureInstance().PlayMatchmakingStart();
 
@@ -284,7 +286,7 @@ public class MainMenuUI : MonoBehaviour
                     AuthManager.Instance.IsLoggedIn &&
                     !string.IsNullOrEmpty(AuthManager.Instance.NakamaToken))
                 {
-                    SetStatusText("Connecting to Nakama Server...");
+                    SetStatusText("Đang kết nối máy chủ...");
                     bool connected = await manager.ConnectWithBackendTokensAsync(
                         AuthManager.Instance.NakamaToken,
                         AuthManager.Instance.NakamaRefreshToken);
@@ -303,7 +305,7 @@ public class MainMenuUI : MonoBehaviour
                 }
                 else
                 {
-                    SetStatusText("Missing Nakama session token. Please sign in again.");
+                    SetStatusText("Phiên đăng nhập máy chủ trận đã hết. Vui lòng đăng nhập lại.");
                     _isMatchmaking = false;
                     return;
                 }
@@ -349,7 +351,7 @@ public class MainMenuUI : MonoBehaviour
             Debug.LogError($"[MainMenuUI] Lỗi Matchmaking: {ex}");
             UnsubscribeNakamaEvents();
             _isMatchmaking = false;
-            SetStatusText($"Matchmaking error: {ex.Message}");
+            SetStatusText($"Lỗi tìm trận: {ex.Message}");
         }
     }
 
@@ -358,7 +360,7 @@ public class MainMenuUI : MonoBehaviour
         _isCancelling = true;
         _isMatchmaking = false;
         SetPopupButtonsInteractable(false);
-        SetStatusText("Cancelling matchmaking...");
+        SetStatusText("Đang huỷ tìm trận...");
         GameAudioManager.EnsureInstance().PlayMatchmakingCancel();
 
         try
@@ -391,7 +393,7 @@ public class MainMenuUI : MonoBehaviour
         _isCancelling = true;
         _isMatchmaking = false;
         SetPopupButtonsInteractable(false);
-        SetStatusText($"No opponent found ({Mathf.RoundToInt(matchmakingTimeoutSeconds)}s). Releasing lobby...");
+        SetStatusText($"Không tìm thấy đối thủ sau {Mathf.RoundToInt(matchmakingTimeoutSeconds)}s. Đang rời phòng chờ...");
 
         try
         {
@@ -409,7 +411,7 @@ public class MainMenuUI : MonoBehaviour
         {
             _isCancelling = false;
             _nextAllowedRetryTime = Time.realtimeSinceStartup + Mathf.Max(0.5f, retryCooldownSeconds);
-            SetStatusText($"Matchmaking timed out ({Mathf.RoundToInt(matchmakingTimeoutSeconds)}s). Press Cancel or Solo Test.");
+            SetStatusText($"Hết {Mathf.RoundToInt(matchmakingTimeoutSeconds)}s chờ. Bấm Huỷ hoặc Chơi thử.");
             SetPopupButtonsInteractable(true);
             if (matchmakingPanel == null)
                 SetMenuButtonsInteractable(true);
@@ -459,14 +461,41 @@ public class MainMenuUI : MonoBehaviour
         UnsubscribeNakamaEvents();
         _isMatchmaking = false;
         _isLoadingMatch = false;
-        SetStatusText(string.IsNullOrWhiteSpace(reason) ? "Disconnected from Nakama." : $"Disconnected: {reason}");
+        SetStatusText(string.IsNullOrWhiteSpace(reason) ? "Mất kết nối máy chủ." : $"Mất kết nối: {reason}");
         SetPopupButtonsInteractable(true);
     }
 
     private void HandleNakamaError(string errorMessage)
     {
         if (!_isMatchmaking) return;
-        SetStatusText(string.IsNullOrWhiteSpace(errorMessage) ? "Nakama error occurred." : errorMessage);
+        SetStatusText(string.IsNullOrWhiteSpace(errorMessage) ? "Máy chủ báo lỗi." : errorMessage);
+    }
+
+    // [Vòng 4 — T12] Dòng giới thiệu Harvest League ở đáy menu chính (nội dung ChatGPT T8).
+    private void BuildLeagueBrand()
+    {
+        Canvas canvas = usernameText != null ? usernameText.GetComponentInParent<Canvas>() : FindFirstObjectByType<Canvas>();
+        if (canvas == null) return;
+        canvas = canvas.rootCanvas;
+        if (canvas.transform.Find("LeagueBrand_Menu") != null) return;
+
+        var label = UITheme.CreateRuntimeLabel(canvas.transform, "LeagueBrand_Menu", new Vector2(0.5f, 0f),
+            new Vector2(0f, 46f), new Vector2(1200f, 64f), 17f, new Color(1f, 0.953f, 0.859f, 0.8f),
+            usernameText != null ? usernameText.font : null);
+        label.richText = true;
+        label.text = $"<b>{UITheme.LeagueName}</b> · {UITheme.Tagline}\n<size=85%>{UITheme.IntroMenuTeams} {UITheme.IntroMenuGear}</size>";
+        label.transform.SetAsFirstSibling(); // nằm dưới overlay ghép trận/bảng xếp hạng
+    }
+
+    /// <summary>Thẻ map: tên + mô tả + mẹo, hiện trong lúc tìm trận / tải map.</summary>
+    private static string BuildMapCard(string sceneName, string headline)
+    {
+        string desc = UITheme.MapDescription(sceneName);
+        string tip = UITheme.MapTip(sceneName);
+        var sb = new StringBuilder(headline);
+        if (!string.IsNullOrEmpty(desc)) sb.Append("\n<size=72%>").Append(desc).Append("</size>");
+        if (!string.IsNullOrEmpty(tip)) sb.Append("\n<size=72%><color=#FFC85A>Mẹo:</color> ").Append(tip).Append("</size>");
+        return sb.ToString();
     }
 
     private void ProcessStateSyncJson(string json)
@@ -503,20 +532,21 @@ public class MainMenuUI : MonoBehaviour
             _isLoadingMatch = true;
             _isMatchmaking = false;
             SetPopupButtonsInteractable(false);
-            SetStatusText($"MATCH FOUND! Loading {FormatMapDisplayName(resolvedMap)}...");
+            SetStatusText(BuildMapCard(resolvedMap, $"ĐÃ TÌM THẤY TRẬN! Đang tải {FormatMapDisplayName(resolvedMap)}..."));
             UnsubscribeNakamaEvents();
             GameAudioManager.EnsureInstance().PlayMatchFound();
             StartCoroutine(LoadMatchAfterSoundRoutine(resolvedMap));
         }
         else
         {
-            SetStatusText($"Searching for players • {FormatMapDisplayName(resolvedMap)}");
+            SetStatusText(BuildMapCard(resolvedMap, $"Đang tìm người chơi · {FormatMapDisplayName(resolvedMap)}"));
         }
     }
 
     private IEnumerator LoadMatchAfterSoundRoutine(string sceneName)
     {
-        yield return new WaitForSecondsRealtime(0.48f);
+        // [T12] Giữ thẻ map lâu hơn chút để kịp đọc mẹo (trận vẫn đang ở buy phase)
+        yield return new WaitForSecondsRealtime(1.2f);
         SceneManager.LoadScene(sceneName);
     }
 
@@ -539,9 +569,8 @@ public class MainMenuUI : MonoBehaviour
 
     private static string FormatMapDisplayName(string sceneName)
     {
-        if (string.Equals(sceneName, "Map_DesertArena", StringComparison.OrdinalIgnoreCase))
-            return "Desert Arena";
-        return string.IsNullOrWhiteSpace(sceneName) ? "Map1" : sceneName;
+        // [T6] Tên map theo Harvest League (UITheme)
+        return UITheme.MapDisplayName(string.IsNullOrWhiteSpace(sceneName) ? "Map1" : sceneName);
     }
 
     private void ShowMatchmakingPanel(bool visible)
@@ -591,7 +620,17 @@ public class MainMenuUI : MonoBehaviour
     private void SetStatusText(string text)
     {
         if (matchmakingStatusText != null)
+        {
+            // [T12] Thẻ map nhiều dòng (tên + mô tả + mẹo) cần rich text và tự co chữ
+            matchmakingStatusText.richText = true;
+            if (!matchmakingStatusText.enableAutoSizing && text != null && text.Contains("\n"))
+            {
+                matchmakingStatusText.fontSizeMax = matchmakingStatusText.fontSize;
+                matchmakingStatusText.fontSizeMin = Mathf.Max(10f, matchmakingStatusText.fontSize * 0.55f);
+                matchmakingStatusText.enableAutoSizing = true;
+            }
             matchmakingStatusText.text = text;
+        }
     }
 
     private void UpdateTimerLabel(int totalSeconds)
@@ -616,7 +655,7 @@ public class MainMenuUI : MonoBehaviour
     private void UpdatePlayersLabel(int currentCount, int requiredCount)
     {
         if (matchmakingPlayersText != null)
-            matchmakingPlayersText.text = $"{currentCount} / {requiredCount} Players";
+            matchmakingPlayersText.text = $"{currentCount} / {requiredCount} người chơi";
     }
 
     // ==================== NÚT ĐĂNG XUẤT ====================

@@ -391,8 +391,8 @@ public class InMatchChatController : MonoBehaviour
         if (hintText == null) return;
         string chatKey = KeyBindManager.GetKeyDisplayName(GameAction.Chat);
         hintText.text = IsChatOpen
-            ? "ENTER Send   •   ESC Cancel"
-            : $"Press [{chatKey}] or ENTER to chat";
+            ? "ENTER Gửi   ·   ESC Huỷ"
+            : $"Nhấn [{chatKey}] hoặc ENTER để chat";
     }
 
     private void UpdateCanvasFade()
@@ -400,9 +400,11 @@ public class InMatchChatController : MonoBehaviour
         if (panelCanvasGroup == null)
             return;
 
+        // [UI/UX FIX] Chưa có tin nhắn nào thì ẩn hẳn khung chat (trước đây khung trống luôn chiếm góc màn hình)
+        float idleAlpha = _lines.Count > 0 ? IdleCanvasAlpha : 0f;
         float targetAlpha = (IsChatOpen || (Time.unscaledTime - _lastActivityUnscaledTime) <= AutoFadeDelaySeconds)
             ? 1f
-            : IdleCanvasAlpha;
+            : idleAlpha;
 
         panelCanvasGroup.alpha = Mathf.MoveTowards(panelCanvasGroup.alpha, targetAlpha, Time.unscaledDeltaTime * 2.5f);
     }

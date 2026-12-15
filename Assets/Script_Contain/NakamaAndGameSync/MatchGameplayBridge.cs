@@ -75,6 +75,10 @@ namespace GameClient.Networking
         private bool _hasModernHud;
 
         public event Action<int, int, bool> OnLocalPlayerDamaged;
+        /// <summary>[T9] Người chơi local bị hạ: (attackerUserId, loại súng, headshot). Dùng cho DeathOverlayController.</summary>
+        public event Action<string, string, bool> OnLocalPlayerKilledBy;
+        /// <summary>[T11] Mình bắn trúng người khác, server đã xác nhận: (damage, headshot, killed, armorAbsorbed, tiền nhận).</summary>
+        public event Action<int, bool, bool, int, int> OnLocalHitConfirmed;
         public event Action OnMatchEndedUpdated;
         public event Action OnKillFeedChanged;
         public event Action OnStateUpdated;
@@ -113,6 +117,17 @@ namespace GameClient.Networking
         public bool IsLocalPlayerDead => localPlayerGetHit != null && localPlayerGetHit.IsDead;
         public float RespawnCountdownSeconds => _localRespawnRemaining;
         public IReadOnlyList<StatePlayerDto> ScoreboardPlayers => _scoreboardPlayers;
+        /// <summary>[T9] Số round thắng cao nhất hiện tại (để báo MATCH POINT).</summary>
+        public int MaxRoundWins
+        {
+            get
+            {
+                int m = 0;
+                for (int i = 0; i < _scoreboardPlayers.Count; i++)
+                    if (_scoreboardPlayers[i] != null && _scoreboardPlayers[i].roundWins > m) m = _scoreboardPlayers[i].roundWins;
+                return m;
+            }
+        }
         public EndedScoreRowDto[] FinalScoreboard => _finalScoreboard;
         public MmrResultDto[] FinalMmrResults => _finalMmrResults;
         public IReadOnlyList<KillFeedEntry> KillFeed => _killFeed;
@@ -235,7 +250,7 @@ namespace GameClient.Networking
         private void ResolveReferences()
         {
             if (matchSync == null)
-                matchSync = GetComponent<NakamaMatchSync>() ?? FindFirstObjectByType<NakamaMatchSync>();
+                if (!TryGetComponent(out matchSync)) matchSync = FindFirstObjectByType<NakamaMatchSync>(); // tránh fake-null với ??
 
             if (localPlayerGetHit == null)
                 localPlayerGetHit = FindFirstObjectByType<GetHit>();
@@ -743,6 +758,8 @@ namespace GameClient.Networking
                 if (dmg.armorBroken)
                     OnArmorBrokenLocal?.Invoke();
 
+                if (dmg.killed)
+                    OnLocalPlayerKilledBy?.Invoke(attackerId, dmg.weaponId, dmg.isHeadshot);
                 OnLocalPlayerDamaged?.Invoke(dmg.damage, dmg.newHp, dmg.killed);
                 OnEconomyUpdated?.Invoke();
                 OnStateUpdated?.Invoke();
@@ -755,6 +772,14 @@ namespace GameClient.Networking
                 if (hitDir.sqrMagnitude < 0.001f) hitDir = -remote.transform.forward;
 
                 remote.ApplyServerDamage(dmg.newHp, dmg.killed, targetPos, hitDir.normalized, dmg.isHeadshot, dmg.newArmor);
+            }
+
+            if (!string.IsNullOrEmpty(localUid) &&
+                string.Equals(attackerId, localUid, StringComparison.Ordinal) &&
+                !string.Equals(targetId, localUid, StringComparison.Ordinal))
+            {
+                int moneyGained = dmg.attackerMoney >= 0 ? Mathf.Max(0, dmg.attackerMoney - _localMoney) : 0;
+                OnLocalHitConfirmed?.Invoke(dmg.damage, dmg.isHeadshot, dmg.killed, dmg.armorAbsorbed, moneyGained);
             }
 
             if (!string.IsNullOrEmpty(localUid) &&
@@ -783,9 +808,10 @@ namespace GameClient.Networking
 
                 string killerName = ResolveUsername(attackerId, null);
                 string victimName = ResolveUsername(targetId, null);
-                string hsSuffix = dmg.isHeadshot ? " [HEADSHOT]" : string.Empty;
-                string weaponLabel = string.IsNullOrEmpty(dmg.weaponId) ? "gun" : dmg.weaponId.ToUpperInvariant();
-                AddKillFeedText($"{killerName} [{weaponLabel}]{hsSuffix} -> {victimName}");
+                // [T6] Kill feed theo T5: "Meowbel hạ Dylan · Súng trường"
+                string hsSuffix = dmg.isHeadshot ? " · Headshot" : string.Empty;
+                string weaponLabel = UITheme.WeaponClassLabel(dmg.weaponId);
+                AddKillFeedText($"{killerName} hạ {victimName} · {weaponLabel}{hsSuffix}");
                 OnStateUpdated?.Invoke();
             }
         }
@@ -1185,7 +1211,7 @@ namespace GameClient.Networking
             GUI.Box(new Rect(px, py, panelW, panelH), string.Empty, _pillStyle);
 
             string title = _matchEnded
-                ? $"TRẬN ĐẤU KẾT THÚC • WINNER: {ResolveUsername(_winnerUserId, null).ToUpperInvariant()}"
+                ? $"KẾT THÚC TRẬN · {ResolveUsername(_winnerUserId, null).ToUpperInvariant()} THẮNG CHUNG CUỘC"
                 : $"BẢNG ĐIỂM ({gameMode.ToUpperInvariant()} • {mapName})";
             GUI.Label(new Rect(px + 20f, py + 16f, panelW - 40f, 32f), title, _headerStyle);
 

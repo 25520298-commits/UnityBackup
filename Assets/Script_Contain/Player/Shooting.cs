@@ -349,17 +349,23 @@ public class Shooting : MonoBehaviour
         HashSet<string> volleyReportedTargets = new HashSet<string>();
 
         float activeSpread = _aimZoom != null ? _aimZoom.CurrentSpreadAngle : currentSpread;
-        Vector3 networkFireDir = baseDirection;
-
+        Vector3[] fireDirections = new Vector3[count];
         for (int i = 0; i < count; i++)
         {
             Vector2 coneSample = UnityEngine.Random.insideUnitCircle * activeSpread;
             Quaternion aimRot = baseLookRot * Quaternion.Euler(coneSample.y, coneSample.x, 0f);
-            Vector3 fireDirection = aimRot * Vector3.forward;
-            if (i == 0)
-                networkFireDir = fireDirection;
+            fireDirections[i] = aimRot * Vector3.forward;
+        }
+        Vector3 networkFireDir = fireDirections[0];
 
-            Quaternion bulletRotation = Quaternion.LookRotation(fireDirection);
+        if (NakamaMatchSync.ActiveInstance != null && NakamaMatchSync.ActiveInstance.IsInMatch)
+        {
+            _ = NakamaMatchSync.ActiveInstance.SendShootAsync(bulletTransform.position, networkFireDir, serverWeaponId);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            Quaternion bulletRotation = Quaternion.LookRotation(fireDirections[i]);
             GameObject newBullet = Instantiate(bullet, bulletTransform.position, bulletRotation);
 
             Bullet bComp = newBullet.GetComponent<Bullet>();
@@ -373,11 +379,6 @@ public class Shooting : MonoBehaviour
                 bComp.isVisualOnly = false;
                 bComp.volleyReportedTargets = volleyReportedTargets;
             }
-        }
-
-        if (NakamaMatchSync.ActiveInstance != null && NakamaMatchSync.ActiveInstance.IsInMatch)
-        {
-            _ = NakamaMatchSync.ActiveInstance.SendShootAsync(bulletTransform.position, networkFireDir, serverWeaponId);
         }
 
         AudioClip fireClip = (currentWeaponData != null && currentWeaponData.fireClip != null)

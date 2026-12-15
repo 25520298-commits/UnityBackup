@@ -80,6 +80,27 @@ public class LoginUI : MonoBehaviour
 
         HideMessageBoxImmediate();
         SetActionButtonsInteractable(true);
+        BuildLeagueBrand();
+    }
+
+    // [Vòng 4 — T12] Khối thương hiệu Harvest League ở mép trên (đáy màn hình đã có thanh video).
+    private void BuildLeagueBrand()
+    {
+        if (loginFormGroup == null) return;
+        Canvas canvas = loginFormGroup.GetComponentInParent<Canvas>();
+        if (canvas == null) return;
+        canvas = canvas.rootCanvas;
+        if (canvas.transform.Find("LeagueBrand_Name") != null) return;
+
+        TMP_FontAsset font = errorText != null ? errorText.font : null;
+        var name = UITheme.CreateRuntimeLabel(canvas.transform, "LeagueBrand_Name", new Vector2(0.5f, 1f),
+            new Vector2(0f, -54f), new Vector2(900f, 40f), 26f, UITheme.TextCream, font, FontStyles.Bold);
+        name.characterSpacing = 18f;
+        name.text = UITheme.LeagueName;
+        var line = UITheme.CreateRuntimeLabel(canvas.transform, "LeagueBrand_Tagline", new Vector2(0.5f, 1f),
+            new Vector2(0f, -96f), new Vector2(1000f, 56f), 18f, new Color(1f, 0.953f, 0.859f, 0.85f), font);
+        line.text = UITheme.Tagline + "\n<size=85%>" + UITheme.IntroLogin + "</size>";
+        line.richText = true;
     }
 
     void Update()

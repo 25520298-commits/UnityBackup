@@ -24,6 +24,7 @@ public class NakamaManager : MonoBehaviour
     public const long OP_PLAYER_READY = 7;
     public const long OP_CHAT = 8;
     public const long OP_BUY = 9;
+    public const long OP_EQUIP = 10; // [SECURITY FIX] Báo server vũ khí đang cầm
 
     [Header("Cấu hình kết nối Nakama")]
     [SerializeField] private string scheme = "http";

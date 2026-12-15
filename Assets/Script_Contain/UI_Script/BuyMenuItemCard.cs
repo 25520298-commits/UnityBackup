@@ -25,6 +25,8 @@ public class BuyMenuItemCard : MonoBehaviour,
     [SerializeField] private Color equippedBgColor = new Color(0.95f, 1f, 0.96f, 1f);
     [SerializeField] private Color idlePriceColor = new Color(0.68f, 0.72f, 0.76f, 1f);
     [SerializeField] private Color activePriceColor = new Color(0.55f, 0.95f, 0.68f, 1f);
+    // [UI/UX FIX] Rê chuột chỉ làm sáng thẻ; "đang cầm" mới dùng sprite highlight (cam san hô)
+    [SerializeField] private Color equippedPriceColor = new Color(0.965f, 0.580f, 0.463f, 1f);
 
     private WeaponData _weaponData;
     private Action _gearAction;
@@ -134,18 +136,17 @@ public class BuyMenuItemCard : MonoBehaviour,
 
     private void RefreshVisual()
     {
-        bool lit = _isHovered || _isEquipped;
         if (backgroundImage != null)
         {
-            if (lit && highlightSprite != null)
+            if (_isEquipped && highlightSprite != null)
                 backgroundImage.sprite = highlightSprite;
-            else if (!lit && idleSprite != null)
+            else if (idleSprite != null)
                 backgroundImage.sprite = idleSprite;
 
             backgroundImage.color = _isEquipped ? equippedBgColor : (_isHovered ? hoverBgColor : idleBgColor);
         }
 
         if (priceText != null)
-            priceText.color = lit ? activePriceColor : idlePriceColor;
+            priceText.color = _isEquipped ? equippedPriceColor : (_isHovered ? activePriceColor : idlePriceColor);
     }
 }

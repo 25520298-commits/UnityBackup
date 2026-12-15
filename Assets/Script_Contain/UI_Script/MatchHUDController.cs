@@ -88,6 +88,16 @@ public class MatchHUDController : MonoBehaviour
     private void Start()
     {
         ResolveBridge();
+        // [T9] Overlay bị hạ gục (thiết kế T7 của Gemini) - gắn lúc chạy, không cần sửa scene
+        // Dùng TryGetComponent: trong Editor, GetComponent trả "fake null" nên toán tử ?? không chạy AddComponent.
+        TMPro.TMP_FontAsset hudFont = centerBannerText != null ? centerBannerText.font : null;
+        if (!TryGetComponent(out DeathOverlayController overlay))
+            overlay = gameObject.AddComponent<DeathOverlayController>();
+        overlay.Configure(bridge, hudFont);
+        // [T11] Số damage / HẠ GỤC xác nhận từ server cạnh tâm ngắm
+        if (!TryGetComponent(out HitConfirmFeedback hitFeedback))
+            hitFeedback = gameObject.AddComponent<HitConfirmFeedback>();
+        hitFeedback.Configure(bridge, hudFont);
         SubscribeBridgeEvents();
         EnsureVignetteReady();
         RefreshAllHUD();
@@ -273,16 +283,18 @@ public class MatchHUDController : MonoBehaviour
                 string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
             {
                 int cdSec = Mathf.Max(1, Mathf.CeilToInt(bridge.CountdownSeconds));
-                matchPillText.text = $"ROUND {curRound} (FT{ft}) • BUY PHASE 00:{cdSec:00}";
+                string pillBuyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
+                string matchPoint = (ft > 1 && bridge.MaxRoundWins == ft - 1) ? " · MATCH POINT" : string.Empty;
+                matchPillText.text = $"ROUND {curRound} (FT{ft}){matchPoint} · MUA TRANG BỊ [{pillBuyKey}] · 00:{cdSec:00}";
             }
             else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
             {
                 int reSec = Mathf.Max(1, Mathf.CeilToInt(bridge.RoundEndSeconds));
-                matchPillText.text = $"ROUND {curRound} ENDED • NEXT IN {reSec}s";
+                matchPillText.text = $"ROUND {curRound} KẾT THÚC · ROUND SAU {reSec}s";
             }
             else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
             {
-                matchPillText.text = $"{bridge.MapName.ToUpperInvariant()} • WAITING ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})";
+                matchPillText.text = $"{UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()} · CHỜ NGƯỜI CHƠI ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})";
             }
             else
             {
@@ -335,7 +347,7 @@ public class MatchHUDController : MonoBehaviour
                 }
 
                 if (!cg.gameObject.activeSelf) cg.gameObject.SetActive(true);
-                cg.alpha = Mathf.Clamp01(remaining / 1.2f);
+                cg.alpha = remaining > 1.2f ? 1f : Mathf.Clamp01(remaining / 1.2f);
                 if (txt != null)
                     txt.text = entries[i].text;
             }
@@ -346,10 +358,77 @@ public class MatchHUDController : MonoBehaviour
         }
     }
 
+    // [UI/UX FIX] Banner giữa màn hình: nền tối + chữ trắng (chữ cam trên nền xám rất khó đọc),
+    // tự co chữ để không bị cắt, và CanvasScaler tự chọn khớp chiều cao/rộng theo tỉ lệ màn hình.
+    private bool _bannerStyled;
+    private CanvasScaler[] _hudScalers;
+    private int _lastScreenW, _lastScreenH;
+
+    private void EnsureBannerStyle()
+    {
+        if (_bannerStyled || centerBannerText == null) return;
+        _bannerStyled = true;
+
+        centerBannerText.color = Color.white;
+        centerBannerText.enableAutoSizing = true;
+        centerBannerText.fontSizeMax = Mathf.Max(18f, centerBannerText.fontSize);
+        centerBannerText.fontSizeMin = 12f;
+        centerBannerText.textWrappingMode = TextWrappingModes.NoWrap;
+        centerBannerText.overflowMode = TextOverflowModes.Ellipsis;
+
+        if (centerBannerPanel != null)
+        {
+            var bg = centerBannerPanel.GetComponent<Image>();
+            if (bg != null)
+                bg.color = UITheme.BgHudDark;
+        }
+    }
+
+    private bool _bannerEliminatedTone;
+
+    private void SetBannerTone(bool eliminated)
+    {
+        if (_bannerEliminatedTone == eliminated || centerBannerPanel == null) return;
+        _bannerEliminatedTone = eliminated;
+        var bg = centerBannerPanel.GetComponent<Image>();
+        if (bg != null) bg.color = eliminated ? UITheme.BgEliminated : UITheme.BgHudDark;
+        if (centerBannerText != null) centerBannerText.color = eliminated ? new Color(1f, 0.88f, 0.88f, 1f) : UITheme.TextPrimary;
+    }
+
+    private void UpdateAdaptiveScaling()
+    {
+        if (Screen.width == _lastScreenW && Screen.height == _lastScreenH) return;
+        _lastScreenW = Screen.width;
+        _lastScreenH = Screen.height;
+
+        if (_hudScalers == null || _hudScalers.Length == 0)
+            _hudScalers = FindObjectsByType<CanvasScaler>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+
+        float aspect = _lastScreenH > 0 ? (float)_lastScreenW / _lastScreenH : 16f / 9f;
+        // Màn rộng hơn 16:9 -> khớp theo chiều cao (không bị cắt trên/dưới); hẹp hơn -> khớp chiều rộng.
+        float match = aspect >= 16f / 9f ? 1f : 0f;
+        for (int i = 0; i < _hudScalers.Length; i++)
+        {
+            var sc = _hudScalers[i];
+            if (sc != null && sc.uiScaleMode == CanvasScaler.ScaleMode.ScaleWithScreenSize)
+                sc.matchWidthOrHeight = match;
+        }
+    }
+
     private void RefreshCenterBanner()
     {
         if (centerBannerPanel == null || centerBannerText == null || bridge == null)
             return;
+
+        EnsureBannerStyle();
+        UpdateAdaptiveScaling();
+
+        // Buy menu đang mở thì không để banner xuyên qua menu
+        if (BuyMenuController.IsBuyMenuOpen)
+        {
+            if (centerBannerPanel.activeSelf) centerBannerPanel.SetActive(false);
+            return;
+        }
 
         if (bridge.MatchEnded)
         {
@@ -361,34 +440,52 @@ public class MatchHUDController : MonoBehaviour
         if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
         {
-            int sec = Mathf.Max(1, Mathf.CeilToInt(bridge.CountdownSeconds));
-            string buyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
-            centerBannerText.text = $"ROUND {Mathf.Max(1, bridge.CurrentRound)} • BUY PHASE ({sec}s) • [{buyKey}] SHOP";
-            if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+            // [T6] Pill phía trên đã có "ROUND · MUA TRANG BỊ [B] · thời gian" -> không hiện banner trùng.
+            // [T9] Riêng round 1: dùng banner để hướng dẫn luật FT5 cho người mới (nội dung T8 của ChatGPT).
+            if (bridge.CurrentRound <= 1)
+            {
+                SetBannerTone(false);
+                string tipKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
+                string[] tips =
+                {
+                    $"Bên nào thắng {Mathf.Max(1, bridge.RoundsToWin)} round trước sẽ thắng trận.",
+                    "Hạ hết đối thủ để thắng round.",
+                    $"Đầu round, nhấn [{tipKey}] để mua súng và Giáp Vỏ trước khi hết giờ."
+                };
+                centerBannerText.text = tips[(int)(Time.unscaledTime / 3f) % tips.Length];
+                if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+            }
+            else if (centerBannerPanel.activeSelf) centerBannerPanel.SetActive(false);
         }
         else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
         {
-            string winNm = string.IsNullOrWhiteSpace(bridge.LastRoundWinnerName) ? "DRAW" : bridge.LastRoundWinnerName.ToUpperInvariant();
+            SetBannerTone(false);
+            int roundNo = Mathf.Max(1, bridge.CurrentRound);
+            string winNm = string.IsNullOrWhiteSpace(bridge.LastRoundWinnerName) ? null : bridge.LastRoundWinnerName;
             string reason = string.IsNullOrWhiteSpace(bridge.LocalLastRewardReason) ? bridge.LastRoundReason : bridge.LocalLastRewardReason;
             int reward = bridge.LocalLastRoundReward;
+            string head = winNm == null ? $"Round {roundNo} hoà" : $"{winNm} thắng round {roundNo}";
+            string why = UITheme.RewardReason(reason);
             centerBannerText.text = reward > 0
-                ? $"ROUND {Mathf.Max(1, bridge.CurrentRound)} WINNER: {winNm}  •  +${reward:N0} ({reason})"
-                : $"ROUND {Mathf.Max(1, bridge.CurrentRound)} WINNER: {winNm}";
+                ? $"{head} · Bạn nhận ${reward:N0}{(string.IsNullOrEmpty(why) ? string.Empty : " " + why)}"
+                : head;
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
         {
-            centerBannerText.text = $"WAITING FOR PLAYERS ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})...";
+            SetBannerTone(false);
+            centerBannerText.text = $"ĐANG CHỜ NGƯỜI CHƠI ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})...";
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else if (bridge.IsLocalPlayerDead)
         {
-            centerBannerText.text = "ELIMINATED — WAITING FOR NEXT ROUND...";
-            if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+            // [T9] DeathOverlayController hiện thông tin bị hạ (ai hạ, súng, hồi sinh) -> không hiện banner trùng
+            if (centerBannerPanel.activeSelf) centerBannerPanel.SetActive(false);
         }
         else if (_armorBrokenBannerTimer > 0f)
         {
-            centerBannerText.text = "ARMOR BROKEN! (0/50 AP)";
+            SetBannerTone(false);
+            centerBannerText.text = "Giáp Vỏ đã vỡ! (0/50 AP)";
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else
@@ -427,13 +524,13 @@ public class MatchHUDController : MonoBehaviour
                 bool forfeitWin = string.Equals(bridge.EndReason, "OpponentLeft", StringComparison.OrdinalIgnoreCase);
                 if (string.IsNullOrEmpty(bridge.WinnerUserId))
                 {
-                    scoreboardSubtitleText.text = $"{bridge.GameMode.ToUpperInvariant()} • {bridge.MapName.ToUpperInvariant()}";
+                    scoreboardSubtitleText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} · {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()}";
                 }
                 else
                 {
                     scoreboardSubtitleText.text = forfeitWin
-                        ? $"WINNER: {winnerName.ToUpperInvariant()} • OPPONENT LEFT (FORFEIT)"
-                        : $"WINNER: {winnerName.ToUpperInvariant()}";
+                        ? $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG (ĐỐI THỦ RỜI TRẬN)"
+                        : $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG CHUNG CUỘC";
                 }
             }
             else
