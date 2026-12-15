@@ -324,7 +324,7 @@ public class LeaderboardPanelController : MonoBehaviour
     private sealed class LeaderboardEntryDto
     {
         public int rank;
-        public int userId;
+        public string userId;
         public string username;
         public string nakamaUserId;
         public int rating;
