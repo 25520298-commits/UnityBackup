@@ -34,6 +34,7 @@ namespace GameBackend.Controllers
         private readonly IWebHostEnvironment _env;
         private readonly ILogger<AuthController> _logger;
         private readonly INakamaService _nakamaService;
+        private readonly UserAuthStateCache _authStateCache;
 
         private static readonly TimeSpan DefaultResetTokenLifetime = TimeSpan.FromMinutes(15);
         private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
@@ -44,7 +45,8 @@ namespace GameBackend.Controllers
             IHttpClientFactory httpClientFactory,
             IWebHostEnvironment env,
             ILogger<AuthController> logger,
-            INakamaService nakamaService)
+            INakamaService nakamaService,
+            UserAuthStateCache authStateCache)
         {
             _context = context;
             _configuration = configuration;
@@ -52,6 +54,7 @@ namespace GameBackend.Controllers
             _env = env;
             _logger = logger;
             _nakamaService = nakamaService;
+            _authStateCache = authStateCache;
         }
 
         private TimeSpan GetResetTokenLifetime()
@@ -312,6 +315,7 @@ namespace GameBackend.Controllers
             user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            _authStateCache.Invalidate(user.Id);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
@@ -443,6 +447,7 @@ namespace GameBackend.Controllers
             user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            _authStateCache.Invalidate(user.Id);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
@@ -507,6 +512,7 @@ namespace GameBackend.Controllers
             user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            _authStateCache.Invalidate(user.Id);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,

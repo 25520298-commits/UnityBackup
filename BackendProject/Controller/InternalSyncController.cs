@@ -118,7 +118,9 @@ namespace GameBackend.Controllers
                 .Where(u => u.NakamaUserId.HasValue && nakamaGuids.Contains(u.NakamaUserId.Value))
                 .ToDictionaryAsync(u => u.NakamaUserId!.Value, u => u, HttpContext.RequestAborted);
 
-            var queueType = string.IsNullOrWhiteSpace(request.GameMode) ? "Ranked" : request.GameMode.Trim();
+            var queueType = string.IsNullOrWhiteSpace(request.GameMode)
+                ? "ranked"
+                : request.GameMode.Trim().ToLowerInvariant();
             if (queueType.Length > 32) queueType = queueType[..32];
 
             var mapName = string.IsNullOrWhiteSpace(request.MapName) ? "DefaultMap" : request.MapName.Trim();

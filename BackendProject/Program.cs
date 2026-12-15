@@ -77,11 +77,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 }
 
                 var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
-                var userState = await db.Users
-                    .AsNoTracking()
-                    .Where(u => u.Id == userId)
-                    .Select(u => new { u.IsActive, u.TokenVersion })
-                    .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
+                var authCache = context.HttpContext.RequestServices.GetRequiredService<UserAuthStateCache>();
+                var userState = await authCache.GetOrFetchAsync(userId, db, context.HttpContext.RequestAborted);
 
                 if (userState == null || !userState.IsActive || userState.TokenVersion != tokenVer)
                 {
@@ -146,9 +143,13 @@ builder.Services.AddHttpClient(NakamaService.HttpClientName, (sp, client) =>
     client.Timeout = TimeSpan.FromSeconds(timeoutSec);
 });
 
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<UserAuthStateCache>();
 builder.Services.AddScoped<INakamaService, NakamaService>();
 builder.Services.AddScoped<GameHubService>();
 builder.Services.AddHostedService<PendingMatchRetryService>();
+builder.Services.AddHostedService<ChatMessageCleanupService>();
+builder.Services.AddHostedService<AuthTokenCleanupService>();
 builder.Services.AddHttpClient("PlayFab", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);

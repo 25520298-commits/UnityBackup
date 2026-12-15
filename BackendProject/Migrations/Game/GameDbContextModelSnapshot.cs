@@ -72,6 +72,11 @@ namespace GameBackend.Migrations.Game
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("NOW()");
 
+                    b.Property<DateTime>("ExpiresAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("NOW() + INTERVAL '7 days'");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
 
@@ -81,6 +86,8 @@ namespace GameBackend.Migrations.Game
                         .HasColumnType("character varying(16)");
 
                     b.HasKey("MessageId");
+
+                    b.HasIndex("ExpiresAt");
 
                     b.HasIndex("SenderUserId");
 
@@ -146,6 +153,9 @@ namespace GameBackend.Migrations.Game
                     b.HasIndex("IdempotencyKey")
                         .IsUnique()
                         .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("WinnerUserId")
+                        .HasFilter("\"WinnerUserId\" IS NOT NULL");
 
                     b.HasIndex("Status", "StartedAt");
 

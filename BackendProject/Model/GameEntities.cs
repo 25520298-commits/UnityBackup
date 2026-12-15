@@ -57,7 +57,7 @@ public class PlayerRating
 {
     public string UserId { get; set; } = string.Empty;
     public int SeasonId { get; set; }
-    public string QueueType { get; set; } = "Ranked";
+    public string QueueType { get; set; } = "ranked";
     public int Rating { get; set; } = 1000;
     public int Wins { get; set; }
     public int Losses { get; set; }
@@ -85,6 +85,7 @@ public class ChatMessage
     public string Content { get; set; } = string.Empty;
     public bool IsDeleted { get; set; }
     public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
 
     public ChatChannel? Channel { get; set; }
 }

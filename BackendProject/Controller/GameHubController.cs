@@ -106,7 +106,7 @@ public class GameHubController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.QueueType))
             return BadRequest(new { message = "QueueType là bắt buộc." });
 
-        var queueType = request.QueueType.Trim();
+        var queueType = request.QueueType.Trim().ToLowerInvariant();
         if (queueType.Length > 32)
             return BadRequest(new { message = "QueueType tối đa 32 ký tự." });
 
@@ -142,7 +142,9 @@ public class GameHubController : ControllerBase
         [FromQuery] int limit = 50,
         CancellationToken ct = default)
     {
-        var normalizedQueue = string.IsNullOrWhiteSpace(queueType) ? "deathmatch" : queueType.Trim();
+        var normalizedQueue = string.IsNullOrWhiteSpace(queueType)
+            ? "deathmatch"
+            : queueType.Trim().ToLowerInvariant();
         var clampedLimit = Math.Clamp(limit, 1, 100);
 
         Season? season = seasonId > 0
@@ -161,10 +163,10 @@ public class GameHubController : ControllerBase
             });
         }
 
-        var normalizedLower = normalizedQueue.ToLowerInvariant();
+        // So sánh trực tiếp QueueType đã chuẩn hóa chữ thường để PostgreSQL dùng composite index (SeasonId, QueueType, Rating DESC)
         var ratings = await _db.PlayerRatings
             .AsNoTracking()
-            .Where(r => r.SeasonId == season.SeasonId && r.QueueType.ToLower() == normalizedLower)
+            .Where(r => r.SeasonId == season.SeasonId && r.QueueType == normalizedQueue)
             .OrderByDescending(r => r.Rating)
             .ThenByDescending(r => r.Wins)
             .Take(clampedLimit)

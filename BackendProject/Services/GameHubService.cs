@@ -16,11 +16,18 @@ public record ParticipantResultDto(
 
 public class GameHubService
 {
-    private readonly GameDbContext _db;
+    public const int DefaultChatRetentionDays = 7;
 
-    public GameHubService(GameDbContext db)
+    private readonly GameDbContext _db;
+    private readonly int _chatRetentionDays;
+
+    public GameHubService(GameDbContext db, IConfiguration configuration)
     {
         _db = db;
+        var configuredDays = configuration.GetValue<int?>("Chat:MessageRetentionDays");
+        _chatRetentionDays = configuredDays is > 0 and <= 365
+            ? configuredDays.Value
+            : DefaultChatRetentionDays;
     }
 
     public async Task<bool> CompleteMatchAndUpdateLeaderboardAsync(
@@ -31,6 +38,10 @@ public class GameHubService
         IReadOnlyList<ParticipantResultDto> results,
         CancellationToken ct = default)
     {
+        var normalizedQueue = string.IsNullOrWhiteSpace(queueType)
+            ? "ranked"
+            : queueType.Trim().ToLowerInvariant();
+
         var strategy = _db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
@@ -87,7 +98,7 @@ public class GameHubService
                 participant.LeftAt ??= DateTime.UtcNow;
 
                 var ratingRow = await _db.PlayerRatings.FindAsync(
-                    [normalizedUserId, seasonId, queueType], ct);
+                    [normalizedUserId, seasonId, normalizedQueue], ct);
 
                 if (ratingRow == null)
                 {
@@ -95,7 +106,7 @@ public class GameHubService
                     {
                         UserId = normalizedUserId,
                         SeasonId = seasonId,
-                        QueueType = queueType,
+                        QueueType = normalizedQueue,
                         Rating = 1000
                     };
                     _db.PlayerRatings.Add(ratingRow);
@@ -128,9 +139,13 @@ public class GameHubService
         int limit = 50,
         CancellationToken ct = default)
     {
+        var normalizedQueue = string.IsNullOrWhiteSpace(queueType)
+            ? "deathmatch"
+            : queueType.Trim().ToLowerInvariant();
+
         return _db.PlayerRatings
             .AsNoTracking()
-            .Where(r => r.SeasonId == seasonId && r.QueueType == queueType)
+            .Where(r => r.SeasonId == seasonId && r.QueueType == normalizedQueue)
             .OrderByDescending(r => r.Rating)
             .ThenByDescending(r => r.Wins)
             .Take(Math.Clamp(limit, 1, 200))
@@ -161,12 +176,14 @@ public class GameHubService
         if (!channelExists)
             throw new KeyNotFoundException("Không tìm thấy kênh chat.");
 
+        var now = DateTime.UtcNow;
         var message = new ChatMessage
         {
             ChannelId = channelId,
             SenderUserId = normalizedSenderId,
             Content = trimmed,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = now,
+            ExpiresAt = now.AddDays(_chatRetentionDays)
         };
 
         _db.ChatMessages.Add(message);

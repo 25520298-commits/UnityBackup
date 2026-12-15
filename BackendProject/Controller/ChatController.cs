@@ -117,9 +117,10 @@ public class ChatController : ControllerBase
         if (!await CanAccessChannelAsync(channel, authenticatedUserId, ct))
             return Forbid();
 
+        var now = DateTime.UtcNow;
         var messages = await _db.ChatMessages
             .AsNoTracking()
-            .Where(m => m.ChannelId == channelId && !m.IsDeleted)
+            .Where(m => m.ChannelId == channelId && !m.IsDeleted && m.ExpiresAt > now)
             .OrderByDescending(m => m.CreatedAt)
             .Take(Math.Clamp(limit, 1, 200))
             .OrderBy(m => m.CreatedAt)

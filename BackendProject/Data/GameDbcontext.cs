@@ -42,6 +42,7 @@ public class GameDbContext : DbContext
             // PostgreSQL yêu cầu dấu ngoặc kép "..." cho tên cột phân biệt hoa/thường trong partial index filter
             entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("\"ExternalMatchId\" IS NOT NULL");
             entity.HasIndex(m => m.IdempotencyKey).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(m => m.WinnerUserId).HasFilter("\"WinnerUserId\" IS NOT NULL");
             entity.HasIndex(m => new { m.Status, m.StartedAt });
         });
 
@@ -97,13 +98,14 @@ public class GameDbContext : DbContext
             entity.HasIndex(c => new { c.ChannelType, c.ReferenceId }).IsUnique();
         });
 
-        // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt để lấy tin nhắn mới nhất
+        // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt và index ExpiresAt để dọn tin hết hạn tối ưu bộ nhớ
         modelBuilder.Entity<ChatMessage>(entity =>
         {
             entity.HasKey(msg => msg.MessageId);
             entity.Property(msg => msg.SenderUserId).HasMaxLength(16).IsRequired();
             entity.Property(msg => msg.Content).HasMaxLength(1000).IsRequired();
             entity.Property(msg => msg.CreatedAt).HasDefaultValueSql("NOW()");
+            entity.Property(msg => msg.ExpiresAt).HasDefaultValueSql("NOW() + INTERVAL '7 days'").IsRequired();
             entity.HasOne(msg => msg.Channel)
                   .WithMany(c => c.Messages)
                   .HasForeignKey(msg => msg.ChannelId)
@@ -111,6 +113,7 @@ public class GameDbContext : DbContext
             entity.HasIndex(msg => new { msg.ChannelId, msg.CreatedAt })
                   .IsDescending(false, true);
             entity.HasIndex(msg => msg.SenderUserId);
+            entity.HasIndex(msg => msg.ExpiresAt);
         });
     }
 }
