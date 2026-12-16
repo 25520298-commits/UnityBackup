@@ -4,11 +4,13 @@ using GameBackend.Models;
 using GameBackend.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace GameBackend.Controllers;
 
 [Authorize]
+[EnableRateLimiting("ChatPolicy")]
 [ApiController]
 [Route("api/chat")]
 public class ChatController : ControllerBase

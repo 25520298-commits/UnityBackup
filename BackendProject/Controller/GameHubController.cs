@@ -4,6 +4,7 @@ using GameBackend.Security;
 using GameBackend.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace GameBackend.Controllers;
@@ -135,6 +136,7 @@ public class GameHubController : ControllerBase
     }
 
     [Authorize]
+    [EnableRateLimiting("LeaderboardPolicy")]
     [HttpGet("leaderboard")]
     public async Task<IActionResult> GetLeaderboard(
         [FromQuery] int seasonId = 0,
