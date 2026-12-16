@@ -112,16 +112,55 @@ builder.Services.AddCors(options =>
     });
 });
 
-// 4. Cấu hình Rate Limiting chống Brute-force / Spam trên nhóm Auth (tối đa 10 request/phút mỗi IP)
+// 4. Cấu hình Rate Limiting chống Brute-force / Spam trên Auth, Chat và Leaderboard
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    static string GetClientKey(HttpContext httpContext)
+    {
+        var userId = httpContext.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!string.IsNullOrWhiteSpace(userId))
+            return $"uid:{userId}";
+
+        var ip = httpContext.Connection.RemoteIpAddress;
+        if (ip is { IsIPv4MappedToIPv6: true })
+            ip = ip.MapToIPv4();
+        return $"ip:{ip?.ToString() ?? "unknown"}";
+    }
+
     options.AddPolicy("AuthPolicy", httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+    {
+        var ip = httpContext.Connection.RemoteIpAddress;
+        if (ip is { IsIPv4MappedToIPv6: true })
+            ip = ip.MapToIPv4();
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: ip?.ToString() ?? "unknown",
             factory: _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+
+    options.AddPolicy("ChatPolicy", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: GetClientKey(httpContext),
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    options.AddPolicy("LeaderboardPolicy", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: GetClientKey(httpContext),
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
@@ -217,8 +256,8 @@ if (enableSwagger)
 
 // Đã bỏ app.UseHttpsRedirection() vì Nginx đảm nhận TLS/HTTPS (cổng 443) bên ngoài
 app.UseCors("GameClientCors");
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 
 app.MapHealthChecks("/health");
