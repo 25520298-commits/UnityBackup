@@ -129,3 +129,8 @@ publishcd/
 publish_vps/
 *.zip
 meow@*
+
+# Ensure ASP.NET Core project files are never ignored by Unity *.csproj/*.sln rules
+!BackendProject/**/*.csproj
+!BackendProject/**/*.sln
+.proxyai/
