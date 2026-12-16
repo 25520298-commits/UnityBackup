@@ -34,6 +34,7 @@ namespace GameBackend.Controllers
         private readonly IWebHostEnvironment _env;
         private readonly ILogger<AuthController> _logger;
         private readonly INakamaService _nakamaService;
+        private readonly UserAuthStateCache _authStateCache;
 
         private static readonly TimeSpan DefaultResetTokenLifetime = TimeSpan.FromMinutes(15);
         private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
@@ -44,7 +45,8 @@ namespace GameBackend.Controllers
             IHttpClientFactory httpClientFactory,
             IWebHostEnvironment env,
             ILogger<AuthController> logger,
-            INakamaService nakamaService)
+            INakamaService nakamaService,
+            UserAuthStateCache authStateCache)
         {
             _context = context;
             _configuration = configuration;
@@ -52,6 +54,7 @@ namespace GameBackend.Controllers
             _env = env;
             _logger = logger;
             _nakamaService = nakamaService;
+            _authStateCache = authStateCache;
         }
 
         private TimeSpan GetResetTokenLifetime()
@@ -115,10 +118,10 @@ namespace GameBackend.Controllers
             if (await _context.Users.AnyAsync(u => u.Username == normalizedUsername))
                 return Conflict(new { message = "Tên người dùng đã tồn tại!" });
 
-            // Khởi tạo User mới với TokenVersion = 1, IsActive = true và lưu vết IP đăng ký
+            // Khởi tạo User mới với UserId 12 ký tự hex (chữ + số), TokenVersion = 1, IsActive = true và lưu vết IP đăng ký
             var user = new User
             {
-                Id = await GenerateUniqueSixDigitIdAsync(),
+                Id = await GenerateUniqueUserIdAsync(),
                 Email = normalizedEmail,
                 Username = normalizedUsername,
                 PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
@@ -128,7 +131,7 @@ namespace GameBackend.Controllers
                 LastLoginAt = DateTime.UtcNow
             };
 
-            // Thử lại tối đa 5 lần nếu xảy ra race-condition trùng UserId 6 chữ số hoặc unique constraint
+            // Thử lại tối đa 5 lần nếu xảy ra race-condition trùng UserId hoặc unique constraint
             const int maxRetries = 5;
             for (var attempt = 0; attempt < maxRetries; attempt++)
             {
@@ -149,7 +152,7 @@ namespace GameBackend.Controllers
                         return Conflict(new { message = "Tên người dùng đã tồn tại!" });
 
                     _logger.LogWarning(ex, "Trùng UserId khi đăng ký ở lần thử {Attempt}", attempt + 1);
-                    user.Id = await GenerateUniqueSixDigitIdAsync();
+                    user.Id = await GenerateUniqueUserIdAsync();
                 }
             }
 
@@ -312,6 +315,7 @@ namespace GameBackend.Controllers
             user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            _authStateCache.Invalidate(user.Id);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
@@ -443,6 +447,7 @@ namespace GameBackend.Controllers
             user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            _authStateCache.Invalidate(user.Id);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
@@ -507,6 +512,7 @@ namespace GameBackend.Controllers
             user.RefreshTokenExpiresAt = null;
             user.TokenVersion += 1;
             await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            _authStateCache.Invalidate(user.Id);
 
             await _nakamaService.SyncAccountStatusAsync(
                 user.Id,
@@ -604,18 +610,24 @@ namespace GameBackend.Controllers
             return Convert.ToHexString(bytes);
         }
 
-        private async Task<string> GenerateUniqueSixDigitIdAsync()
+        private async Task<string> GenerateUniqueUserIdAsync()
         {
             const int maxAttempts = 50;
             for (var i = 0; i < maxAttempts; i++)
             {
-                var candidate = RandomNumberGenerator.GetInt32(100_000, 1_000_000).ToString("D6");
+                // 6 byte ngẫu nhiên = 12 ký tự hex chữ thường (ví dụ: 4a5d68e87df6)
+                var candidate = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
+
+                // Đảm bảo UserId luôn chứa cả chữ cái (a-f) lẫn chữ số (0-9)
+                if (!candidate.Any(char.IsLetter) || !candidate.Any(char.IsDigit))
+                    continue;
+
                 var exists = await _context.Users.AnyAsync(u => u.Id == candidate);
                 if (!exists)
                     return candidate;
             }
 
-            throw new InvalidOperationException("Không thể sinh UserId 6 chữ số duy nhất sau 50 lần thử.");
+            throw new InvalidOperationException("Không thể sinh UserId 12 ký tự chữ + số duy nhất sau 50 lần thử.");
         }
 
         private string GenerateJwtToken(User user)

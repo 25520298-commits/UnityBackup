@@ -118,7 +118,9 @@ namespace GameBackend.Controllers
                 .Where(u => u.NakamaUserId.HasValue && nakamaGuids.Contains(u.NakamaUserId.Value))
                 .ToDictionaryAsync(u => u.NakamaUserId!.Value, u => u, HttpContext.RequestAborted);
 
-            var queueType = string.IsNullOrWhiteSpace(request.GameMode) ? "Ranked" : request.GameMode.Trim();
+            var queueType = string.IsNullOrWhiteSpace(request.GameMode)
+                ? "ranked"
+                : request.GameMode.Trim().ToLowerInvariant();
             if (queueType.Length > 32) queueType = queueType[..32];
 
             var mapName = string.IsNullOrWhiteSpace(request.MapName) ? "DefaultMap" : request.MapName.Trim();
@@ -203,7 +205,7 @@ namespace GameBackend.Controllers
                     }
 
                     var results = new List<object>();
-                    int? winnerUserId = null;
+                    string? winnerUserId = null;
                     var bestWinnerScore = int.MinValue;
                     var bestWinnerKills = int.MinValue;
 
@@ -216,9 +218,10 @@ namespace GameBackend.Controllers
                             continue;
                         }
 
-                        if (!int.TryParse(backendUser.Id, out var numericUserId))
+                        var backendUserId = backendUser.Id?.Trim();
+                        if (string.IsNullOrWhiteSpace(backendUserId) || backendUserId.Length > 16)
                         {
-                            _logger.LogWarning("User.Id={UserId} không phải định dạng số nguyên hợp lệ.", backendUser.Id);
+                            _logger.LogWarning("User.Id={UserId} không hợp lệ.", backendUser.Id);
                             continue;
                         }
 
@@ -231,7 +234,7 @@ namespace GameBackend.Controllers
                         if (team.Length > 16) team = team[..16];
 
                         var rating = await _gameDb.PlayerRatings.FirstOrDefaultAsync(r =>
-                            r.UserId == numericUserId &&
+                            r.UserId == backendUserId &&
                             r.SeasonId == activeSeason.SeasonId &&
                             r.QueueType == queueType,
                             HttpContext.RequestAborted);
@@ -240,7 +243,7 @@ namespace GameBackend.Controllers
                         {
                             rating = new PlayerRating
                             {
-                                UserId = numericUserId,
+                                UserId = backendUserId,
                                 SeasonId = activeSeason.SeasonId,
                                 QueueType = queueType,
                                 Rating = 1000,
@@ -270,7 +273,7 @@ namespace GameBackend.Controllers
                             {
                                 bestWinnerKills = kills;
                                 bestWinnerScore = score;
-                                winnerUserId = numericUserId;
+                                winnerUserId = backendUserId;
                             }
                         }
                         else
@@ -284,7 +287,7 @@ namespace GameBackend.Controllers
                         _gameDb.MatchParticipants.Add(new MatchParticipant
                         {
                             MatchId = match.MatchId,
-                            UserId = numericUserId,
+                            UserId = backendUserId,
                             Team = team,
                             Kills = kills,
                             Deaths = deaths,

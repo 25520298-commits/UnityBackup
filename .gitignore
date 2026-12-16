@@ -109,6 +109,8 @@ InitTestScene*.unity*
 /[Aa]ssets/[Ss]ceneDependencyCache*
 
 # Backend & Nakama
+!BackendProject/**/*.csproj
+!BackendProject/**/*.sln
 BackendProject/bin/
 BackendProject/obj/
 BackendProject/publish*/
@@ -117,6 +119,7 @@ BackendProject/meow@*
 BackendProject/appsettings.json
 BackendProject/appsettings.Development.json
 BackendProject/appsettings.Production.json
+!BackendProject/appsettings.Example.json
 NakamaBackend/.idea/
 NakamaBackend/node_modules/
 NakamaBackend/build/

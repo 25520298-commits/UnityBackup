@@ -27,7 +27,7 @@ public class AppDbContext : DbContext
             entity.ToTable("Users");
             entity.HasKey(u => u.Id);
 
-            // Ánh xạ property Id (mã 6 chữ số dạng chuỗi) sang cột UserId trong PostgreSQL
+            // Ánh xạ property Id (mã 12 ký tự hex chữ + số dạng chuỗi, ví dụ 4a5d68e87df6) sang cột UserId trong PostgreSQL
             entity.Property(u => u.Id)
                 .HasColumnName("UserId")
                 .HasMaxLength(16)

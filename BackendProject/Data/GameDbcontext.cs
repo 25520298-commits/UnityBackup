@@ -37,10 +37,12 @@ public class GameDbContext : DbContext
             entity.Property(m => m.GameMode).HasMaxLength(32).IsRequired();
             entity.Property(m => m.MapName).HasMaxLength(64).IsRequired();
             entity.Property(m => m.Status).HasMaxLength(20).HasDefaultValue(MatchStatuses.Pending).IsRequired();
+            entity.Property(m => m.WinnerUserId).HasMaxLength(16);
             entity.Property(m => m.StartedAt).HasDefaultValueSql("NOW()");
             // PostgreSQL yêu cầu dấu ngoặc kép "..." cho tên cột phân biệt hoa/thường trong partial index filter
             entity.HasIndex(m => m.ExternalMatchId).IsUnique().HasFilter("\"ExternalMatchId\" IS NOT NULL");
             entity.HasIndex(m => m.IdempotencyKey).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(m => m.WinnerUserId).HasFilter("\"WinnerUserId\" IS NOT NULL");
             entity.HasIndex(m => new { m.Status, m.StartedAt });
         });
 
@@ -48,6 +50,7 @@ public class GameDbContext : DbContext
         modelBuilder.Entity<MatchParticipant>(entity =>
         {
             entity.HasKey(p => p.MatchParticipantId);
+            entity.Property(p => p.UserId).HasMaxLength(16).IsRequired();
             entity.Property(p => p.Team).HasMaxLength(16).HasDefaultValue("Solo").IsRequired();
             entity.Property(p => p.JoinedAt).HasDefaultValueSql("NOW()");
             entity.HasOne(p => p.Match)
@@ -72,6 +75,7 @@ public class GameDbContext : DbContext
         modelBuilder.Entity<PlayerRating>(entity =>
         {
             entity.HasKey(r => new { r.UserId, r.SeasonId, r.QueueType });
+            entity.Property(r => r.UserId).HasMaxLength(16).IsRequired();
             entity.Property(r => r.QueueType).HasMaxLength(32).IsRequired();
             entity.Property(r => r.Rating).HasDefaultValue(1000);
             entity.Property(r => r.UpdatedAt).HasDefaultValueSql("NOW()");
@@ -94,12 +98,14 @@ public class GameDbContext : DbContext
             entity.HasIndex(c => new { c.ChannelType, c.ReferenceId }).IsUnique();
         });
 
-        // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt để lấy tin nhắn mới nhất
+        // Bảng ChatMessages: lưu lịch sử tin nhắn theo kênh, index giảm dần theo CreatedAt và index ExpiresAt để dọn tin hết hạn tối ưu bộ nhớ
         modelBuilder.Entity<ChatMessage>(entity =>
         {
             entity.HasKey(msg => msg.MessageId);
+            entity.Property(msg => msg.SenderUserId).HasMaxLength(16).IsRequired();
             entity.Property(msg => msg.Content).HasMaxLength(1000).IsRequired();
             entity.Property(msg => msg.CreatedAt).HasDefaultValueSql("NOW()");
+            entity.Property(msg => msg.ExpiresAt).HasDefaultValueSql("NOW() + INTERVAL '7 days'").IsRequired();
             entity.HasOne(msg => msg.Channel)
                   .WithMany(c => c.Messages)
                   .HasForeignKey(msg => msg.ChannelId)
@@ -107,6 +113,7 @@ public class GameDbContext : DbContext
             entity.HasIndex(msg => new { msg.ChannelId, msg.CreatedAt })
                   .IsDescending(false, true);
             entity.HasIndex(msg => msg.SenderUserId);
+            entity.HasIndex(msg => msg.ExpiresAt);
         });
     }
 }

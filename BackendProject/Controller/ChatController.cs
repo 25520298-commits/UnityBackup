@@ -31,7 +31,7 @@ public class ChatController : ControllerBase
     };
 
     public record GetOrCreateChannelRequest(string ChannelType, string? ReferenceId);
-    public record SendChatRequest(Guid ChannelId, int SenderUserId, string Content);
+    public record SendChatRequest(Guid ChannelId, string? SenderUserId, string Content);
 
     [HttpPost("channels")]
     public async Task<IActionResult> GetOrCreateChannel([FromBody] GetOrCreateChannelRequest request, CancellationToken ct)
@@ -117,9 +117,10 @@ public class ChatController : ControllerBase
         if (!await CanAccessChannelAsync(channel, authenticatedUserId, ct))
             return Forbid();
 
+        var now = DateTime.UtcNow;
         var messages = await _db.ChatMessages
             .AsNoTracking()
-            .Where(m => m.ChannelId == channelId && !m.IsDeleted)
+            .Where(m => m.ChannelId == channelId && !m.IsDeleted && m.ExpiresAt > now)
             .OrderByDescending(m => m.CreatedAt)
             .Take(Math.Clamp(limit, 1, 200))
             .OrderBy(m => m.CreatedAt)
@@ -134,7 +135,8 @@ public class ChatController : ControllerBase
         if (!TryGetAuthenticatedUserId(out var authenticatedUserId))
             return Unauthorized(new { message = "Token không chứa UserId hợp lệ." });
 
-        if (request.SenderUserId > 0 && request.SenderUserId != authenticatedUserId)
+        if (!string.IsNullOrWhiteSpace(request.SenderUserId) &&
+            !string.Equals(request.SenderUserId.Trim(), authenticatedUserId, StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         var channel = await _db.ChatChannels
@@ -167,10 +169,31 @@ public class ChatController : ControllerBase
         }
     }
 
-    private bool TryGetAuthenticatedUserId(out int userId)
+    private bool TryGetAuthenticatedUserId(out string userId)
     {
-        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        return int.TryParse(userIdClaim, out userId);
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim();
+        if (string.IsNullOrWhiteSpace(userIdClaim) || userIdClaim.Length > 16 || !IsValidUserIdFormat(userIdClaim))
+        {
+            userId = string.Empty;
+            return false;
+        }
+
+        userId = userIdClaim;
+        return true;
+    }
+
+    private static bool IsValidUserIdFormat(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 16)
+            return false;
+
+        foreach (var ch in value)
+        {
+            if (!char.IsLetterOrDigit(ch))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool TryCanonicalizeWhisperRef(string? rawRef, out string canonicalRef)
@@ -180,19 +203,23 @@ public class ChatController : ControllerBase
             return false;
 
         var parts = rawRef.Split('_', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length != 2 ||
-            !int.TryParse(parts[0], out var idA) ||
-            !int.TryParse(parts[1], out var idB) ||
-            idA <= 0 || idB <= 0 || idA == idB)
+        if (parts.Length != 2)
+            return false;
+
+        var idA = parts[0].ToLowerInvariant();
+        var idB = parts[1].ToLowerInvariant();
+        if (!IsValidUserIdFormat(idA) ||
+            !IsValidUserIdFormat(idB) ||
+            string.Equals(idA, idB, StringComparison.Ordinal))
         {
             return false;
         }
 
-        canonicalRef = idA < idB ? $"{idA}_{idB}" : $"{idB}_{idA}";
+        canonicalRef = string.CompareOrdinal(idA, idB) < 0 ? $"{idA}_{idB}" : $"{idB}_{idA}";
         return true;
     }
 
-    private async Task<bool> CanAccessChannelAsync(ChatChannel channel, int userId, CancellationToken ct)
+    private async Task<bool> CanAccessChannelAsync(ChatChannel channel, string userId, CancellationToken ct)
     {
         if (string.Equals(channel.ChannelType, "Global", StringComparison.OrdinalIgnoreCase))
             return true;
@@ -204,9 +231,8 @@ public class ChatController : ControllerBase
 
             var parts = channel.ReferenceId.Split('_', StringSplitOptions.RemoveEmptyEntries);
             return parts.Length == 2 &&
-                   int.TryParse(parts[0], out var idA) &&
-                   int.TryParse(parts[1], out var idB) &&
-                   (userId == idA || userId == idB);
+                   (string.Equals(userId, parts[0], StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(userId, parts[1], StringComparison.OrdinalIgnoreCase));
         }
 
         if (string.Equals(channel.ChannelType, "Match", StringComparison.OrdinalIgnoreCase) ||
