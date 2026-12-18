@@ -284,6 +284,13 @@ public class Shooting : MonoBehaviour
     void HandleBurst()
     {
         if (!isBursting) return;
+        if (IsGameplayInputBlocked())
+        {
+            isBursting = false;
+            bulletsFiredInBurst = 0;
+            burstTimer = 0f;
+            return;
+        }
         if (delayBetweenBullets <= 0f)
         {
             int remaining = Mathf.Max(0, bulletsPerShot - bulletsFiredInBurst);
@@ -718,6 +725,12 @@ public class Shooting : MonoBehaviour
 
         while (elapsed < duration)
         {
+            if (IsGameplayInputBlocked())
+            {
+                CancelReload();
+                yield break;
+            }
+
             elapsed += Time.deltaTime;
             float progress = Mathf.Clamp01(elapsed / duration);
 

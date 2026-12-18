@@ -41,6 +41,19 @@ public class Bullet : MonoBehaviour
     private static Material _cachedTrailMat;
     private static Material _cachedImpactMat;
 
+    void Awake()
+    {
+        // Đảm bảo ngay frame Instantiate đạn là trigger + kinematic để không bao giờ gây lực đẩy ngược lên Player
+        if (TryGetComponent<Collider>(out var col))
+            col.isTrigger = true;
+        if (TryGetComponent<Rigidbody>(out var rb))
+        {
+            rb.useGravity = false;
+            rb.isKinematic = true;
+            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+        }
+    }
+
     void Start()
     {
         _mapBoundaryLayer = LayerMask.NameToLayer("MapBoundary");
@@ -48,11 +61,14 @@ public class Bullet : MonoBehaviour
         _travelDir = transform.forward;
         transform.rotation = transform.rotation * Quaternion.Euler(modelRotationOffset);
 
-        if (TryGetComponent<Rigidbody>(out var rb))
+        if (ownerRoot != null && TryGetComponent<Collider>(out var selfCol))
         {
-            rb.useGravity = false;
-            rb.isKinematic = true;
-            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            Collider[] ownerCols = ownerRoot.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < ownerCols.Length; i++)
+            {
+                if (ownerCols[i] != null)
+                    Physics.IgnoreCollision(selfCol, ownerCols[i], true);
+            }
         }
 
         _prevPos = transform.position;

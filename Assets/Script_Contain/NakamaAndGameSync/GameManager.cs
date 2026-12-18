@@ -199,7 +199,29 @@ public class GameManager : MonoBehaviour
         {
             Cursor.visible = false;
             Cursor.lockState = CursorLockMode.Locked;
+            ClearCameraAxisInputBuffer();
             if (inputAxisController != null) inputAxisController.enabled = true;
+        }
+    }
+
+    private void ClearCameraAxisInputBuffer()
+    {
+        if (orbitalFollow == null)
+            orbitalFollow = FindFirstObjectByType<Unity.Cinemachine.CinemachineOrbitalFollow>(FindObjectsInactive.Include);
+
+        if (inputAxisController != null && inputAxisController.Controllers != null)
+        {
+            for (int i = 0; i < inputAxisController.Controllers.Count; i++)
+            {
+                var ctrl = inputAxisController.Controllers[i];
+                if (ctrl == null) continue;
+                ctrl.InputValue = 0f;
+                if (orbitalFollow != null)
+                {
+                    if (i == 0) ctrl.Driver.CancelCurrentInput(ref orbitalFollow.HorizontalAxis);
+                    else if (i == 1) ctrl.Driver.CancelCurrentInput(ref orbitalFollow.VerticalAxis);
+                }
+            }
         }
     }
 
@@ -239,7 +261,7 @@ public class GameManager : MonoBehaviour
             if (pObj != null) playerRigidbody = pObj.GetComponent<Rigidbody>();
         }
 
-        if (playerRigidbody != null)
+        if (playerRigidbody != null && !playerRigidbody.isKinematic)
         {
             playerRigidbody.linearVelocity = new Vector3(0f, Mathf.Min(playerRigidbody.linearVelocity.y, 0f), 0f);
             playerRigidbody.angularVelocity = Vector3.zero;

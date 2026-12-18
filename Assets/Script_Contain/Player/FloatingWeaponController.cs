@@ -277,6 +277,11 @@ public class FloatingWeaponController : MonoBehaviour
         _recoilPitch = 0f;
         _recoilYaw = 0f;
         _recoilRoll = 0f;
+        _smoothedMoveOffset = Vector3.zero;
+        _smoothedMouseSway = Vector2.zero;
+        _smoothedWallPosOffset = Vector3.zero;
+        _smoothedWallEulerOffset = Vector3.zero;
+        _smoothedSprintSwayFactor = 0f;
     }
 
     public void TriggerRecoil()
@@ -335,10 +340,7 @@ public class FloatingWeaponController : MonoBehaviour
         else
         {
             _deathBlend = 0f;
-            _recoilZ = 0f;
-            _recoilPitch = 0f;
-            _recoilYaw = 0f;
-            _recoilRoll = 0f;
+            ResetRecoil();
             if (weaponVisual != null)
             {
                 weaponVisual.localPosition = _baseLocalPos;

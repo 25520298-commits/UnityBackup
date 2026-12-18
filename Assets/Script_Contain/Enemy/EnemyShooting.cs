@@ -47,6 +47,9 @@ public class EnemyShooting : MonoBehaviour
     // ==================== PRIVATE ====================
     private EnemyController enemyController;
     private Transform playerTarget;
+    private GameManager gameManager;
+    private TrainingManager trainingManager;
+    private GetHit playerGetHit;
 
     private bool canFire = true;
     private float fireTimer = 0f;
@@ -69,6 +72,8 @@ public class EnemyShooting : MonoBehaviour
         Debug.Log($"<color=cyan>[{name}] ===== EnemyShooting START ====</color>");
 
         enemyController = GetComponent<EnemyController>();
+        gameManager = FindFirstObjectByType<GameManager>();
+        trainingManager = FindFirstObjectByType<TrainingManager>();
         Debug.Log($"[{name}] enemyController: {(enemyController != null ? "✅ OK" : "❌ NULL")}");
 
         if (rotationPoint == null)
@@ -124,6 +129,19 @@ public class EnemyShooting : MonoBehaviour
                 Debug.LogWarning($"[{name}] Enemy đã chết → EnemyShooting ngừng hoạt động");
                 fireCount = -1;
             }
+            return;
+        }
+
+        if (playerGetHit == null && playerTarget != null)
+            playerGetHit = playerTarget.GetComponent<GetHit>();
+
+        bool pausedOrBlocked = (gameManager != null && gameManager.IsGameplayPaused) ||
+                               BuyMenuController.IsBuyMenuOpen ||
+                               (trainingManager != null && trainingManager.IsPlacingModeActive) ||
+                               (playerGetHit != null && playerGetHit.IsDead);
+        if (pausedOrBlocked)
+        {
+            isBursting = false;
             return;
         }
 
@@ -283,12 +301,19 @@ public class EnemyShooting : MonoBehaviour
 
         GameObject spawned = Instantiate(bullet, spawnPos, finalRotation);
 
+        EnemyBullet enemyBullet = spawned.GetComponent<EnemyBullet>();
+        if (enemyBullet != null)
+        {
+            enemyBullet.ownerRoot = transform.root;
+            enemyBullet.speed = bulletSpeed;
+        }
+
         Rigidbody rb = spawned.GetComponent<Rigidbody>();
-        if (rb != null)
+        if (rb != null && !rb.isKinematic)
         {
             rb.linearVelocity = spawned.transform.forward * bulletSpeed;
         }
-        else
+        else if (enemyBullet == null)
         {
             Bullet bulletScript = spawned.GetComponent<Bullet>();
             if (bulletScript != null)

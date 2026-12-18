@@ -39,9 +39,11 @@ public class TrainingManager : MonoBehaviour
         }
     }
     private GameObject ghostEnemy = null;
+    private bool _hasValidGhostPlacement = false;
     private GameManager gameManager;
     private Shooting playerShooting;
     private GetHit playerGetHit;
+    private MapSafetyBounds _safetyBounds;
 
     void Start()
     {
@@ -121,6 +123,9 @@ public class TrainingManager : MonoBehaviour
 
         ghostEnemy = Instantiate(enemyPrefab);
         DisableGhostComponents(ghostEnemy);
+        _hasValidGhostPlacement = false;
+        if (_safetyBounds == null)
+            _safetyBounds = FindFirstObjectByType<MapSafetyBounds>();
 
         IsPlacingModeActive = true;
     }
@@ -132,17 +137,38 @@ public class TrainingManager : MonoBehaviour
         if (cam == null) return;
 
         Ray ray = cam.ScreenPointToRay(Input.mousePosition);
-        RaycastHit hit;
-
-        if (Physics.Raycast(ray, out hit, 100f, groundLayer))
+        int mask = groundLayer.value != 0 ? groundLayer.value : ~0;
+        if (Physics.Raycast(ray, out RaycastHit hit, 150f, mask, QueryTriggerInteraction.Ignore))
         {
-            ghostEnemy.transform.position = hit.point;
+            Vector3 candidate = hit.point;
+            if (UnityEngine.AI.NavMesh.SamplePosition(candidate, out UnityEngine.AI.NavMeshHit navHit, 5f, UnityEngine.AI.NavMesh.AllAreas))
+            {
+                if (_safetyBounds == null || _safetyBounds.IsWithinPlayableBounds(navHit.position))
+                {
+                    ghostEnemy.transform.position = navHit.position;
+                    _hasValidGhostPlacement = true;
+                    return;
+                }
+            }
+            else if (_safetyBounds == null || _safetyBounds.IsWithinPlayableBounds(candidate))
+            {
+                ghostEnemy.transform.position = candidate;
+                _hasValidGhostPlacement = true;
+                return;
+            }
         }
+
+        _hasValidGhostPlacement = false;
     }
 
     private void PlaceEnemy()
     {
         if (ghostEnemy == null) return;
+        if (!_hasValidGhostPlacement)
+        {
+            Debug.LogWarning("[TrainingManager] Vị trí đặt Bot không nằm trên mặt sàn/NavMesh hợp lệ.");
+            return;
+        }
 
         CreateRealEnemy(ghostEnemy.transform.position);
         Destroy(ghostEnemy);
@@ -219,11 +245,27 @@ public class TrainingManager : MonoBehaviour
 
     private void CreateRealEnemy(Vector3 position)
     {
-        GameObject newEnemy = Instantiate(enemyPrefab, position, Quaternion.identity);
-        
+        Vector3 spawnPos = position;
+        if (UnityEngine.AI.NavMesh.SamplePosition(position, out UnityEngine.AI.NavMeshHit navHit, 8f, UnityEngine.AI.NavMesh.AllAreas))
+        {
+            spawnPos = navHit.position;
+        }
+        else
+        {
+            spawnPos = MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(position, 0.08f);
+        }
+
+        GameObject newEnemy = Instantiate(enemyPrefab, spawnPos, Quaternion.identity);
+
+        var agent = newEnemy.GetComponent<UnityEngine.AI.NavMeshAgent>();
+        if (agent != null && agent.enabled && UnityEngine.AI.NavMesh.SamplePosition(spawnPos, out UnityEngine.AI.NavMeshHit warpHit, 8f, UnityEngine.AI.NavMesh.AllAreas))
+        {
+            agent.Warp(warpHit.position);
+        }
+
         EnemyController controller = newEnemy.GetComponent<EnemyController>();
         if (controller != null) enemies.Add(controller);
-        
+
         if (controller != null && moveToggle != null) controller.enabled = moveToggle.isOn;
         var shooting = newEnemy.GetComponent<EnemyShooting>();
         if (shooting != null && shootToggle != null) shooting.enabled = shootToggle.isOn;

@@ -12,8 +12,33 @@ public class EnemyBullet : MonoBehaviour
     [Tooltip("Độ dài của vệt sáng")]
     public float trailTime = 0.1f;
 
+    [HideInInspector]
+    public Transform ownerRoot;
+
+    void Awake()
+    {
+        // Đảm bảo đạn Enemy luôn là trigger + kinematic để tránh đẩy văng Bot hoặc Player khi va chạm vật lý
+        if (TryGetComponent<Collider>(out var col))
+            col.isTrigger = true;
+        if (TryGetComponent<Rigidbody>(out var rb))
+        {
+            rb.useGravity = false;
+            rb.isKinematic = true;
+        }
+    }
+
     void Start()
     {
+        if (ownerRoot != null && TryGetComponent<Collider>(out var selfCol))
+        {
+            Collider[] ownerCols = ownerRoot.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < ownerCols.Length; i++)
+            {
+                if (ownerCols[i] != null)
+                    Physics.IgnoreCollision(selfCol, ownerCols[i], true);
+            }
+        }
+
         // Tự động thêm hiệu ứng phát sáng
         SetupGlowEffect();
 

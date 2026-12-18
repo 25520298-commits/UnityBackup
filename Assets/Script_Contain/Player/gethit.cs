@@ -37,11 +37,13 @@ public class GetHit : MonoBehaviour
     private Renderer rend;
     private Collider col;
     private Collider[] allColliders;
+    private bool[] colliderInitialEnabledStates;
     private Color originalColor;
 
     private SweetPotatoVisualController visualController;
     private Shooting playerShooting;
     private FloatingWeaponController floatingWeapon;
+    private Coroutine _respawnCoroutine;
 
     private Vector3 initialSpawnPos;
     private Quaternion initialSpawnRot;
@@ -77,6 +79,23 @@ public class GetHit : MonoBehaviour
         rend = GetComponent<Renderer>();
         col = GetComponent<Collider>();
         allColliders = GetComponentsInChildren<Collider>(true);
+        colliderInitialEnabledStates = new bool[allColliders.Length];
+        for (int i = 0; i < allColliders.Length; i++)
+        {
+            Collider c = allColliders[i];
+            if (c == null) continue;
+            bool isWeaponCol = c.GetComponentInParent<FloatingWeaponController>() != null;
+            if (isWeaponCol)
+            {
+                c.enabled = false;
+                c.isTrigger = true;
+                colliderInitialEnabledStates[i] = false;
+            }
+            else
+            {
+                colliderInitialEnabledStates[i] = c.enabled;
+            }
+        }
         visualController = GetComponentInChildren<SweetPotatoVisualController>(true);
         playerShooting = GetComponentInChildren<Shooting>(true);
         floatingWeapon = GetComponentInChildren<FloatingWeaponController>(true);
@@ -176,7 +195,10 @@ public class GetHit : MonoBehaviour
             visualController.PlayHitReaction(hitPoint, hitDirection, false);
 
         if (healthBar != null && healthBar.currentHealth <= 0f)
-            StartCoroutine(DieAndRespawn(hitDirection));
+        {
+            if (_respawnCoroutine == null)
+                _respawnCoroutine = StartCoroutine(DieAndRespawn(hitDirection));
+        }
         else
             StartCoroutine(Invincible());
     }
@@ -210,6 +232,7 @@ public class GetHit : MonoBehaviour
         if ((killed || newHp <= 0) && !isDead)
         {
             StopAllCoroutines();
+            _respawnCoroutine = null;
             EnterDeadState(hitDirection);
         }
     }
@@ -227,15 +250,25 @@ public class GetHit : MonoBehaviour
     {
         EnsureInitialized();
         StopAllCoroutines();
+        _respawnCoroutine = null;
         float maxHp = playerController != null ? playerController.maxHealth : 100f;
         if (healthBar != null)
             healthBar.SetMaxHealth(maxHp);
 
-        Vector3 rootTargetPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(spawnFeetPos, transform);
+        if (!MapSafetyBounds.IsFinite(spawnFeetPos))
+        {
+            Debug.LogWarning($"[GetHit] Nhận tọa độ hồi sinh không hợp lệ ({spawnFeetPos}) -> fallback về initialSpawnPos.");
+            spawnFeetPos = MapSpawnPointsRegistry.RootPositionToFeetPosition(initialSpawnPos, transform);
+        }
+        if (!MapSafetyBounds.IsFinite(spawnRot.eulerAngles))
+            spawnRot = Quaternion.identity;
+
+        Vector3 snappedFeet = MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(spawnFeetPos, 0.08f, transform);
+        Vector3 rootTargetPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(snappedFeet, transform);
         float targetHp = hp > 0 ? hp : maxHp;
         SetArmor(armor, notifyBroken: false);
         RestoreAliveState(rootTargetPos, spawnRot, targetHp);
-        Debug.Log($"<color=green>[Player] Spawn/Hồi sinh Server feet={spawnFeetPos} -> root={rootTargetPos} (HP={targetHp}, AP={CurrentArmor})!</color>");
+        Debug.Log($"<color=green>[Player] Spawn/Hồi sinh Server feet={snappedFeet} -> root={rootTargetPos} (HP={targetHp}, AP={CurrentArmor})!</color>");
     }
 
     private IEnumerator Invincible()
@@ -261,12 +294,18 @@ public class GetHit : MonoBehaviour
     // ==================== LOGIC CHẾT VÀ HỒI SINH ====================
     private IEnumerator DieAndRespawn(Vector3 hitDirection)
     {
-        if (isDead || serverControlledHealth) yield break;
+        if (isDead || serverControlledHealth)
+        {
+            _respawnCoroutine = null;
+            yield break;
+        }
         EnterDeadState(hitDirection);
 
         yield return new WaitForSeconds(respawnDelay);
 
-        Respawn();
+        _respawnCoroutine = null;
+        if (isDead && !serverControlledHealth)
+            Respawn();
     }
 
     private void EnterDeadState(Vector3 hitDirection)
@@ -286,12 +325,16 @@ public class GetHit : MonoBehaviour
 
         if (playerController != null)
         {
+            playerController.ResetMovementState();
             playerController.enabled = false;
             Rigidbody rb = GetComponent<Rigidbody>();
             if (rb != null)
             {
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
+                if (!rb.isKinematic)
+                {
+                    rb.linearVelocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
                 // [UI/UX FIX] Collider bị tắt khi chết -> nếu Rigidbody vẫn chịu trọng lực thì
                 // nhân vật (và camera bám theo) rơi xuyên sàn. Đóng băng tại chỗ cho tới khi hồi sinh.
                 _wasKinematicBeforeDeath = rb.isKinematic;
@@ -343,15 +386,22 @@ public class GetHit : MonoBehaviour
 
     private void Respawn()
     {
-        Vector3 targetPos = spawnPoint != null ? spawnPoint.position : initialSpawnPos;
+        Vector3 rawPos = spawnPoint != null ? spawnPoint.position : initialSpawnPos;
         Quaternion targetRot = spawnPoint != null ? spawnPoint.rotation : initialSpawnRot;
+        if (!MapSafetyBounds.IsFinite(rawPos))
+            rawPos = initialSpawnPos;
+        if (!MapSafetyBounds.IsFinite(targetRot.eulerAngles))
+            targetRot = Quaternion.identity;
+
+        Vector3 feetPos = MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(rawPos, 0.12f, transform);
+        Vector3 targetPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(feetPos, transform);
         float targetHp = playerController != null ? playerController.maxHealth : 100f;
 
         if (healthBar != null && playerController != null)
             healthBar.SetMaxHealth(targetHp);
 
         RestoreAliveState(targetPos, targetRot, targetHp);
-        Debug.Log("<color=green>[Player] Đã hồi sinh!</color>");
+        Debug.Log($"<color=green>[Player] Đã hồi sinh tại {targetPos}!</color>");
     }
 
     // [UI/UX FIX] Trạng thái kinematic trước khi chết, để trả lại khi hồi sinh
@@ -360,27 +410,54 @@ public class GetHit : MonoBehaviour
     private void RestoreAliveState(Vector3 targetPos, Quaternion targetRot, float targetHp)
     {
         EnsureInitialized();
+        if (!MapSafetyBounds.IsFinite(targetPos))
+            targetPos = initialSpawnPos;
+        if (!MapSafetyBounds.IsFinite(targetRot.eulerAngles))
+            targetRot = Quaternion.identity;
+
+        // Tắt CharacterController (nếu có) trước khi dịch chuyển để tránh kẹt/văng
+        CharacterController cc = GetComponent<CharacterController>();
+        bool ccWasEnabled = cc != null && cc.enabled;
+        if (ccWasEnabled)
+            cc.enabled = false;
+
         transform.SetPositionAndRotation(targetPos, targetRot);
         Rigidbody rb = GetComponent<Rigidbody>();
         if (rb != null)
         {
-            rb.isKinematic = _wasKinematicBeforeDeath;
+            rb.isKinematic = isDead ? _wasKinematicBeforeDeath : false;
             rb.position = targetPos;
             rb.rotation = targetRot;
-            rb.linearVelocity = Vector3.zero;
-            rb.angularVelocity = Vector3.zero;
+            if (!rb.isKinematic)
+            {
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
         }
         Physics.SyncTransforms();
+
+        if (ccWasEnabled)
+            cc.enabled = true;
 
         if (healthBar != null)
             healthBar.SetHealth(targetHp);
 
+        // Chỉ bật lại những collider vốn đang bật trước khi chết và tuyệt đối không bật collider trên vũ khí
         if (allColliders != null)
         {
             for (int i = 0; i < allColliders.Length; i++)
             {
-                if (allColliders[i] != null)
-                    allColliders[i].enabled = true;
+                Collider c = allColliders[i];
+                if (c == null) continue;
+                if (c.GetComponentInParent<FloatingWeaponController>() != null)
+                {
+                    c.enabled = false;
+                    continue;
+                }
+                bool shouldEnable = colliderInitialEnabledStates != null && i < colliderInitialEnabledStates.Length
+                    ? colliderInitialEnabledStates[i]
+                    : (c == col);
+                c.enabled = shouldEnable;
             }
         }
         else if (col != null)
@@ -411,7 +488,10 @@ public class GetHit : MonoBehaviour
             inv.enabled = true;
 
         if (playerController != null)
+        {
             playerController.enabled = true;
+            playerController.ResetMovementState();
+        }
 
         if (playerShooting != null)
         {

@@ -676,8 +676,9 @@ namespace GameClient.Networking
             {
                 if (localPlayerController != null && localPlayerController.enabled)
                 {
+                    localPlayerController.ResetMovementState();
                     localPlayerController.enabled = false;
-                    if (localPlayerController.TryGetComponent<Rigidbody>(out var rb))
+                    if (localPlayerController.TryGetComponent<Rigidbody>(out var rb) && !rb.isKinematic)
                     {
                         rb.linearVelocity = Vector3.zero;
                         rb.angularVelocity = Vector3.zero;
@@ -708,7 +709,11 @@ namespace GameClient.Networking
                     if (!localPlayerShooting.enabled)
                         localPlayerShooting.enabled = true;
 
-                    bool menuOrRoundLock = roundEndedLock || BuyMenuController.IsBuyMenuOpen;
+                    GameManager gm = FindFirstObjectByType<GameManager>();
+                    bool menuOrRoundLock = roundEndedLock ||
+                                           BuyMenuController.IsBuyMenuOpen ||
+                                           InMatchChatController.IsChatOpen ||
+                                           (gm != null && gm.IsGameplayPaused);
                     if (menuOrRoundLock)
                     {
                         localPlayerShooting.canFire = false;

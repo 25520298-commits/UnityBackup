@@ -50,6 +50,7 @@ namespace GameClient.Networking
 
         private NakamaManager _subscribedManager;
         private MapSpawnPointsRegistry _spawnRegistry;
+        private MapSafetyBounds _safetyBounds;
         private float _moveSendTimer;
         private Vector3 _lastSentPosition;
         private bool _hasLastSentPosition;
@@ -230,8 +231,18 @@ namespace GameClient.Networking
                 return;
 
             var rawPos = localPlayerTransform.position;
+            if (!MapSafetyBounds.IsFinite(rawPos))
+            {
+                Interlocked.Exchange(ref _isSendingMove, 0);
+                return;
+            }
             var currentPos = MapSpawnPointsRegistry.RootPositionToFeetPosition(rawPos, localPlayerTransform);
             var currentRot = localPlayerTransform.rotation;
+            if (!MapSafetyBounds.IsFinite(currentPos) || !IsFiniteQuaternion(currentRot))
+            {
+                Interlocked.Exchange(ref _isSendingMove, 0);
+                return;
+            }
 
             if (_hasLastSentPosition)
             {
@@ -573,22 +584,34 @@ namespace GameClient.Networking
                 return;
 
             var rawFeetPos = new Vector3(move.x, move.y, move.z);
+            if (!IsValidNetworkPosition(rawFeetPos, allowOriginIfInsideBounds: true))
+            {
+                Debug.LogWarning($"[NakamaMatchSync] Bỏ qua gói OP_MOVE bất hợp lệ cho {effectiveUserId}: {rawFeetPos}");
+                return;
+            }
+
             var targetPos = remote.Transform != null
                 ? MapSpawnPointsRegistry.FeetPositionToRootPosition(rawFeetPos, remote.Transform)
                 : rawFeetPos;
             var targetRot = new Quaternion(move.qx, move.qy, move.qz, move.qw);
-            if (targetRot.x == 0f && targetRot.y == 0f && targetRot.z == 0f && targetRot.w == 0f)
+            if (!IsFiniteQuaternion(targetRot) ||
+                (targetRot.x == 0f && targetRot.y == 0f && targetRot.z == 0f && targetRot.w == 0f))
             {
-                targetRot = Quaternion.Euler(0f, move.ry, 0f);
+                float safeYaw = (!float.IsNaN(move.ry) && !float.IsInfinity(move.ry)) ? move.ry : 0f;
+                targetRot = Quaternion.Euler(0f, safeYaw, 0f);
             }
             else
             {
                 targetRot = Quaternion.Normalize(targetRot);
             }
 
+            Vector3 rawVel = new Vector3(move.vx, move.vy, move.vz);
+            if (!MapSafetyBounds.IsFinite(rawVel))
+                rawVel = Vector3.zero;
+
             remote.TargetPosition = targetPos;
             remote.TargetRotation = targetRot;
-            remote.Velocity = new Vector3(move.vx, move.vy, move.vz);
+            remote.Velocity = Vector3.ClampMagnitude(rawVel, 40f);
             remote.LastPacketTime = Time.time;
 
             if (!remote.HasReceivedMove ||
@@ -607,11 +630,13 @@ namespace GameClient.Networking
             if (respawn == null || string.IsNullOrEmpty(respawn.userId))
                 return;
 
+            Vector3 rawServerPos = new Vector3(respawn.x, respawn.y, respawn.z);
+            float safeYaw = (!float.IsNaN(respawn.ry) && !float.IsInfinity(respawn.ry)) ? respawn.ry : 0f;
             ResolveSpawnPose(
                 respawn.spawnIndex,
                 respawn.team,
-                new Vector3(respawn.x, respawn.y, respawn.z),
-                Quaternion.Euler(0f, respawn.ry, 0f),
+                rawServerPos,
+                Quaternion.Euler(0f, safeYaw, 0f),
                 out Vector3 pos,
                 out Quaternion rot);
 
@@ -628,7 +653,22 @@ namespace GameClient.Networking
                 else if (localPlayerTransform != null)
                 {
                     Vector3 rootPos = MapSpawnPointsRegistry.FeetPositionToRootPosition(pos, localPlayerTransform);
+                    CharacterController cc = localPlayerTransform.GetComponent<CharacterController>();
+                    bool ccEnabled = cc != null && cc.enabled;
+                    if (ccEnabled) cc.enabled = false;
                     localPlayerTransform.SetPositionAndRotation(rootPos, rot);
+                    if (localPlayerTransform.TryGetComponent<Rigidbody>(out var rb))
+                    {
+                        rb.position = rootPos;
+                        rb.rotation = rot;
+                        if (!rb.isKinematic)
+                        {
+                            rb.linearVelocity = Vector3.zero;
+                            rb.angularVelocity = Vector3.zero;
+                        }
+                    }
+                    Physics.SyncTransforms();
+                    if (ccEnabled) cc.enabled = true;
                 }
 
                 _hasLastSentPosition = false;
@@ -667,15 +707,59 @@ namespace GameClient.Networking
         {
             if (_spawnRegistry == null)
                 _spawnRegistry = FindFirstObjectByType<MapSpawnPointsRegistry>();
+            if (_safetyBounds == null)
+                _safetyBounds = FindFirstObjectByType<MapSafetyBounds>();
+
+            bool rawValid = IsValidNetworkPosition(rawPos, allowOriginIfInsideBounds: false);
+            Vector3 safeFallbackInput = rawValid
+                ? rawPos
+                : (_safetyBounds != null ? _safetyBounds.playableBounds.center : Vector3.zero);
+            Quaternion safeRot = IsFiniteQuaternion(rawRot) ? rawRot : Quaternion.identity;
 
             if (_spawnRegistry != null &&
-                _spawnRegistry.TryResolveSpawnPose(spawnIndex, team, rawPos, rawRot, localPlayerTransform, out resolvedPos, out resolvedRot))
+                _spawnRegistry.TryResolveSpawnPose(spawnIndex, team, safeFallbackInput, safeRot, localPlayerTransform, out resolvedPos, out resolvedRot))
             {
-                return;
+                if (IsValidNetworkPosition(resolvedPos, allowOriginIfInsideBounds: true))
+                    return;
             }
 
-            resolvedPos = SnapSpawnToGround(rawPos);
-            resolvedRot = rawRot;
+            resolvedPos = SnapSpawnToGround(safeFallbackInput);
+            if (!IsValidNetworkPosition(resolvedPos, allowOriginIfInsideBounds: true) && _safetyBounds != null)
+            {
+                resolvedPos = MapSpawnPointsRegistry.SnapPositionToEnvironmentFloor(
+                    new Vector3(_safetyBounds.playableBounds.center.x, _safetyBounds.playableBounds.max.y + 10f, _safetyBounds.playableBounds.center.z),
+                    0.08f,
+                    localPlayerTransform);
+            }
+            resolvedRot = safeRot;
+        }
+
+        private static bool IsFiniteQuaternion(Quaternion q)
+        {
+            return !float.IsNaN(q.x) && !float.IsNaN(q.y) && !float.IsNaN(q.z) && !float.IsNaN(q.w) &&
+                   !float.IsInfinity(q.x) && !float.IsInfinity(q.y) && !float.IsInfinity(q.z) && !float.IsInfinity(q.w);
+        }
+
+        private bool IsValidNetworkPosition(Vector3 pos, bool allowOriginIfInsideBounds)
+        {
+            if (!MapSafetyBounds.IsFinite(pos))
+                return false;
+
+            if (_safetyBounds == null)
+                _safetyBounds = FindFirstObjectByType<MapSafetyBounds>();
+
+            bool isDefaultZero = pos.sqrMagnitude < 0.0001f;
+            if (isDefaultZero && !allowOriginIfInsideBounds)
+                return false;
+
+            if (_safetyBounds != null && !_safetyBounds.IsWithinPlayableBounds(pos))
+                return false;
+
+            // Chặn gói tin cực lớn/nhiễu dù scene không có MapSafetyBounds
+            if (Mathf.Abs(pos.x) > 5000f || Mathf.Abs(pos.y) > 5000f || Mathf.Abs(pos.z) > 5000f)
+                return false;
+
+            return true;
         }
 
         public Vector3 SnapSpawnToGround(Vector3 rawPos)

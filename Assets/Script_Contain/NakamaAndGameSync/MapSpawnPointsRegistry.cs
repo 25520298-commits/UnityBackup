@@ -161,53 +161,78 @@ public class MapSpawnPointsRegistry : MonoBehaviour
 
     public static Vector3 SnapPositionToEnvironmentFloor(Vector3 rawPos, float clearance, Transform ignoreRoot = null)
     {
+        if (!MapSafetyBounds.IsFinite(rawPos))
+            rawPos = Vector3.zero;
+
         int envLayer = LayerMask.NameToLayer("Environment");
         int boundaryLayer = LayerMask.NameToLayer("MapBoundary");
-        int mask = envLayer >= 0 ? (1 << envLayer) : ~0;
+        int envMask = envLayer >= 0 ? (1 << envLayer) : ~0;
 
-        float probeY = Mathf.Max(rawPos.y + 40f, 80f);
-        Vector3 probeOrigin = new Vector3(rawPos.x, probeY, rawPos.z);
-        RaycastHit[] hits = Physics.RaycastAll(probeOrigin, Vector3.down, probeY + 80f, mask, QueryTriggerInteraction.Ignore);
+        if (TryFindWalkableFloor(rawPos, clearance, envMask, boundaryLayer, ignoreRoot, out Vector3 snappedEnv))
+            return snappedEnv;
 
-        if (hits != null && hits.Length > 0)
-        {
-            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-
-            float bestDiff = float.MaxValue;
-            Vector3 bestPoint = rawPos;
-            bool found = false;
-            float clampedClearance = Mathf.Clamp(clearance, 0.02f, 0.12f);
-
-            for (int i = 0; i < hits.Length; i++)
-            {
-                Collider col = hits[i].collider;
-                if (col == null) continue;
-                if (boundaryLayer >= 0 && col.gameObject.layer == boundaryLayer)
-                    continue;
-                if (string.Equals(col.gameObject.name, "CeilingWall", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (ignoreRoot != null && (col.transform == ignoreRoot || col.transform.IsChildOf(ignoreRoot)))
-                    continue;
-                if (col.GetComponentInParent<RemotePlayerIdentity>() != null)
-                    continue;
-                if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet"))
-                    continue;
-                if (Vector3.Angle(hits[i].normal, Vector3.up) > 30f)
-                    continue;
-
-                float diff = Mathf.Abs(hits[i].point.y - rawPos.y);
-                if (!found || diff < bestDiff)
-                {
-                    bestDiff = diff;
-                    bestPoint = hits[i].point + Vector3.up * clampedClearance;
-                    found = true;
-                }
-            }
-
-            if (found)
-                return bestPoint;
-        }
+        // Fallback cho các Scene có sàn đặt trên layer Default (ví dụ TestPlace)
+        if (envLayer >= 0 && TryFindWalkableFloor(rawPos, clearance, ~0, boundaryLayer, ignoreRoot, out Vector3 snappedAny))
+            return snappedAny;
 
         return rawPos;
+    }
+
+    private static bool TryFindWalkableFloor(
+        Vector3 rawPos,
+        float clearance,
+        int layerMask,
+        int boundaryLayer,
+        Transform ignoreRoot,
+        out Vector3 resolvedPoint)
+    {
+        resolvedPoint = rawPos;
+        float probeY = Mathf.Max(rawPos.y + 40f, 80f);
+        Vector3 probeOrigin = new Vector3(rawPos.x, probeY, rawPos.z);
+        RaycastHit[] hits = Physics.RaycastAll(probeOrigin, Vector3.down, probeY + 80f, layerMask, QueryTriggerInteraction.Ignore);
+
+        if (hits == null || hits.Length == 0)
+            return false;
+
+        Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+        float bestDiff = float.MaxValue;
+        Vector3 bestPoint = rawPos;
+        bool found = false;
+        float clampedClearance = Mathf.Clamp(clearance, 0.04f, 0.20f);
+
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Collider col = hits[i].collider;
+            if (col == null) continue;
+            if (boundaryLayer >= 0 && col.gameObject.layer == boundaryLayer)
+                continue;
+            if (string.Equals(col.gameObject.name, "CeilingWall", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (ignoreRoot != null && (col.transform == ignoreRoot || col.transform.IsChildOf(ignoreRoot)))
+                continue;
+            if (col.GetComponentInParent<RemotePlayerIdentity>() != null ||
+                col.GetComponentInParent<EnemyController>() != null ||
+                col.GetComponentInParent<Controller>() != null)
+                continue;
+            if (col.CompareTag("Bullet") || col.CompareTag("EnemyBullet"))
+                continue;
+            if (Vector3.Angle(hits[i].normal, Vector3.up) > 35f)
+                continue;
+
+            float diff = Mathf.Abs(hits[i].point.y - rawPos.y);
+            if (!found || diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestPoint = hits[i].point + Vector3.up * clampedClearance;
+                found = true;
+            }
+        }
+
+        if (!found)
+            return false;
+
+        resolvedPoint = bestPoint;
+        return true;
     }
 }

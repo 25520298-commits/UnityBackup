@@ -8,6 +8,8 @@ public class CameraSnapRotate : MonoBehaviour
 
     private CinemachinePanTilt panTilt;
     private GameManager gameManager;
+    private TrainingManager trainingManager;
+    private GetHit playerGetHit;
     private float targetPanValue;
     private float currentPanValue;
     private bool isSnapping;
@@ -17,6 +19,8 @@ public class CameraSnapRotate : MonoBehaviour
         // Lấy component Pan Tilt trên Camera
         panTilt = GetComponent<CinemachinePanTilt>();
         gameManager = FindFirstObjectByType<GameManager>();
+        trainingManager = FindFirstObjectByType<TrainingManager>();
+        playerGetHit = FindFirstObjectByType<GetHit>();
 
         if (panTilt != null)
         {
@@ -34,10 +38,17 @@ public class CameraSnapRotate : MonoBehaviour
     {
         if (panTilt == null) return;
 
-        bool menuOpen = BuyMenuController.IsBuyMenuOpen || (gameManager != null && gameManager.IsGameplayPaused);
+        bool menuOpen = BuyMenuController.IsBuyMenuOpen ||
+                        InMatchChatController.IsChatOpen ||
+                        KeyBindManager.IsListeningForKey ||
+                        (gameManager != null && gameManager.IsGameplayPaused) ||
+                        (trainingManager != null && trainingManager.IsPlacingModeActive) ||
+                        (playerGetHit != null && playerGetHit.IsDead);
         if (menuOpen)
         {
             isSnapping = false;
+            currentPanValue = panTilt.PanAxis.Value;
+            targetPanValue = currentPanValue;
             return;
         }
 

@@ -21,6 +21,7 @@ public class AuthManager : MonoBehaviour
     [Header("Backend Settings")]
     [Tooltip("Backend IP/URL (e.g., http://localhost:5259/api/Auth or https://fpsgamebackend.duckdns.org/api/Auth)")]
     public string backendUrl = "http://localhost:5259/api/Auth";
+    private const int RequestTimeoutSeconds = 10;
 
     void Awake()
     {
@@ -46,6 +47,7 @@ public class AuthManager : MonoBehaviour
             req.uploadHandler = new UploadHandlerRaw(body);
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");
+            req.timeout = RequestTimeoutSeconds;
 
             yield return req.SendWebRequest();
 
@@ -53,6 +55,12 @@ public class AuthManager : MonoBehaviour
 
             if (req.result != UnityWebRequest.Result.Success)
             {
+                if (req.result == UnityWebRequest.Result.ConnectionError)
+                {
+                    onError?.Invoke("Cannot connect to server. Please check backend service!");
+                    yield break;
+                }
+
                 if (req.responseCode == 429)
                 {
                     onError?.Invoke("Too many requests. Please try again in 1 minute!");
@@ -109,6 +117,7 @@ public class AuthManager : MonoBehaviour
             req.uploadHandler = new UploadHandlerRaw(body);
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");
+            req.timeout = RequestTimeoutSeconds;
 
             yield return req.SendWebRequest();
 
@@ -150,6 +159,7 @@ public class AuthManager : MonoBehaviour
             req.uploadHandler = new UploadHandlerRaw(body);
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");
+            req.timeout = RequestTimeoutSeconds;
 
             yield return req.SendWebRequest();
 
@@ -204,6 +214,7 @@ public class AuthManager : MonoBehaviour
             req.uploadHandler = new UploadHandlerRaw(body);
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");
+            req.timeout = RequestTimeoutSeconds;
 
             yield return req.SendWebRequest();
 
@@ -251,6 +262,7 @@ public class AuthManager : MonoBehaviour
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");
             req.SetRequestHeader("Authorization", $"Bearer {JwtToken}");
+            req.timeout = RequestTimeoutSeconds;
 
             yield return req.SendWebRequest();
 

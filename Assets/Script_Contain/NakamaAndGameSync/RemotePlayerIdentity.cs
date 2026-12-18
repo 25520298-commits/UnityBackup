@@ -90,6 +90,22 @@ public class RemotePlayerIdentity : MonoBehaviour
         rb.useGravity = false;
         rb.interpolation = RigidbodyInterpolation.None;
         rb.constraints = RigidbodyConstraints.FreezeRotation;
+
+        // Tránh va chạm vật lý kinematic RemotePlayer đẩy văng Local Player (đạn vẫn hit bình thường bằng SphereCast)
+        Controller localCtrl = FindFirstObjectByType<Controller>();
+        if (localCtrl != null)
+        {
+            Collider localCol = localCtrl.GetComponent<Collider>();
+            if (localCol != null)
+            {
+                Collider[] myCols = GetComponentsInChildren<Collider>(true);
+                for (int i = 0; i < myCols.Length; i++)
+                {
+                    if (myCols[i] != null && !myCols[i].isTrigger)
+                        Physics.IgnoreCollision(localCol, myCols[i], true);
+                }
+            }
+        }
     }
 
     private void LateUpdate()

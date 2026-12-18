@@ -39,6 +39,9 @@ public class EnemyController : MonoBehaviour
     private float waitTime;
     private bool isInvincible = false;
     private bool isDead = false;
+    private Vector3 _initialValidNavPos;
+    private bool _hasInitialNavPos;
+    private MapSafetyBounds _safetyBounds;
 
     public bool IsDead => isDead;
     public Transform Player => player;
@@ -83,14 +86,63 @@ public class EnemyController : MonoBehaviour
             if (playerObj != null) player = playerObj.transform;
         }
 
+        _safetyBounds = FindFirstObjectByType<MapSafetyBounds>();
+        EnsureBotOnValidNavMesh(transform.position);
+
         waitTime = startWaitTime;
         SetNewWanderTarget();
+    }
+
+    public bool WarpToValidNavMesh(Vector3 desiredPosition, float searchRadius = 10f)
+    {
+        if (agent == null) agent = GetComponent<NavMeshAgent>();
+        if (!MapSafetyBounds.IsFinite(desiredPosition))
+            desiredPosition = _hasInitialNavPos ? _initialValidNavPos : Vector3.zero;
+
+        if (NavMesh.SamplePosition(desiredPosition, out NavMeshHit hit, Mathf.Max(2f, searchRadius), NavMesh.AllAreas))
+        {
+            if (agent != null && agent.enabled)
+                agent.Warp(hit.position);
+            else
+                transform.position = hit.position;
+
+            _initialValidNavPos = hit.position;
+            _hasInitialNavPos = true;
+            return true;
+        }
+        return false;
+    }
+
+    private void EnsureBotOnValidNavMesh(Vector3 referencePos)
+    {
+        if (agent == null || !agent.enabled) return;
+
+        if (agent.isOnNavMesh && MapSafetyBounds.IsFinite(transform.position) &&
+            (_safetyBounds == null || _safetyBounds.IsWithinPlayableBounds(transform.position)))
+        {
+            _initialValidNavPos = transform.position;
+            _hasInitialNavPos = true;
+            return;
+        }
+
+        if (!WarpToValidNavMesh(referencePos, 15f) && _hasInitialNavPos)
+        {
+            WarpToValidNavMesh(_initialValidNavPos, 15f);
+        }
     }
 
     void Update()
     {
         if (isDead || player == null) return;
-        if (agent == null || !agent.enabled || !agent.isOnNavMesh) return;
+        if (agent == null || !agent.enabled) return;
+
+        if (!MapSafetyBounds.IsFinite(transform.position) ||
+            !agent.isOnNavMesh ||
+            (_safetyBounds != null && !_safetyBounds.IsWithinPlayableBounds(transform.position)))
+        {
+            EnsureBotOnValidNavMesh(_hasInitialNavPos ? _initialValidNavPos : transform.position);
+            if (!agent.isOnNavMesh) return;
+        }
 
         float distanceToPlayer = Vector3.Distance(transform.position, player.position);
 
@@ -128,12 +180,19 @@ public class EnemyController : MonoBehaviour
     private void SetNewWanderTarget()
     {
         if (agent == null || !agent.enabled || !agent.isOnNavMesh) return;
-        Vector3 randomDirection = UnityEngine.Random.insideUnitSphere * 10f;
-        randomDirection += transform.position;
-        if (NavMesh.SamplePosition(randomDirection, out NavMeshHit hit, 10f, 1))
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            agent.SetDestination(hit.position);
-            if (moveSpots != null) moveSpots.position = hit.position;
+            Vector3 randomDirection = UnityEngine.Random.insideUnitSphere * 10f;
+            randomDirection.y = 0f;
+            randomDirection += transform.position;
+            if (NavMesh.SamplePosition(randomDirection, out NavMeshHit hit, 10f, NavMesh.AllAreas))
+            {
+                if (_safetyBounds != null && !_safetyBounds.IsWithinPlayableBounds(hit.position))
+                    continue;
+                agent.SetDestination(hit.position);
+                if (moveSpots != null) moveSpots.position = hit.position;
+                return;
+            }
         }
     }
 

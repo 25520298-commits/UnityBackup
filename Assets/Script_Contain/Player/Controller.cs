@@ -20,6 +20,10 @@ public class Controller : MonoBehaviour
     public float maxSlopeAngle = 50f;
     public float groundCheckExtraDistance = 0.25f;
     public float slopeStickVelocity = -4f;
+    [Tooltip("Giới hạn vận tốc ngang tối đa chống văng OOB do depenetration spike")]
+    public float maxHorizontalSpeed = 16f;
+    [Tooltip("Giới hạn vận tốc đẩy lên tối đa chống bắn tung lên trời")]
+    public float maxUpwardSpeed = 28f;
 
     [Header("Jump Settings")]
     public KeyCode jumpKey = KeyCode.Space;
@@ -90,9 +94,12 @@ public class Controller : MonoBehaviour
         if (Physics.gravity.y > -0.1f)
             Physics.gravity = new Vector3(0f, -9.81f, 0f);
 
-        // Khóa cứng xoay X/Y/Z vật lý để va chạm collider không tạo torque làm nhân vật tự quay vòng
+        // Khóa cứng xoay X/Y/Z vật lý, bật ContinuousDynamic và giới hạn depenetration để va chạm không đẩy văng Player OOB
         rb.constraints = RigidbodyConstraints.FreezeRotation;
         rb.useGravity = true;
+        rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+        rb.interpolation = RigidbodyInterpolation.Interpolate;
+        rb.maxDepenetrationVelocity = 5f;
 
         _mapBoundaryLayer = LayerMask.NameToLayer("MapBoundary");
         if (rootCollider is CapsuleCollider cap && cap.radius >= 0.48f)
@@ -101,6 +108,8 @@ public class Controller : MonoBehaviour
         }
         ApplyZeroFrictionMaterial();
         IgnoreOwnChildColliders();
+        IgnoreRemotePlayerPhysicalCollisions();
+        MapSafetyBounds.EnsureAttachedInScene(this);
         if (autoSetupRuntimeLadders && FindObjectsByType<LadderZone>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length == 0)
         {
             LadderZone.AutoSetupSceneLadders();
@@ -121,8 +130,34 @@ public class Controller : MonoBehaviour
             rb.useGravity = true;
     }
 
-    private void IgnoreOwnChildColliders()
+    public void ResetMovementState()
     {
+        _isClimbingLadder = false;
+        _activeLadder = null;
+        _ladderRegrabCooldown = 0.25f;
+        _coyoteTimer = 0f;
+        _jumpBufferTimer = 0f;
+        _jumpUngroundedTimer = 0f;
+        _wasGrounded = false;
+        IsRunning = false;
+        HorizontalSpeed = 0f;
+        NormalizedMoveSpeed = 0f;
+        if (rb != null)
+        {
+            rb.useGravity = true;
+            if (!rb.isKinematic)
+            {
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
+        }
+        IgnoreOwnChildColliders();
+        IgnoreRemotePlayerPhysicalCollisions();
+    }
+
+    public void IgnoreOwnChildColliders()
+    {
+        if (rootCollider == null) rootCollider = GetComponent<Collider>();
         if (rootCollider == null) return;
         Collider[] allCols = GetComponentsInChildren<Collider>(true);
         for (int i = 0; i < allCols.Length; i++)
@@ -130,6 +165,24 @@ public class Controller : MonoBehaviour
             Collider c = allCols[i];
             if (c != null && c != rootCollider)
                 Physics.IgnoreCollision(rootCollider, c, true);
+        }
+    }
+
+    public void IgnoreRemotePlayerPhysicalCollisions()
+    {
+        if (rootCollider == null) rootCollider = GetComponent<Collider>();
+        if (rootCollider == null) return;
+
+        RemotePlayerIdentity[] remotes = FindObjectsByType<RemotePlayerIdentity>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        for (int i = 0; i < remotes.Length; i++)
+        {
+            if (remotes[i] == null) continue;
+            Collider[] remoteCols = remotes[i].GetComponentsInChildren<Collider>(true);
+            for (int c = 0; c < remoteCols.Length; c++)
+            {
+                if (remoteCols[c] != null && !remoteCols[c].isTrigger)
+                    Physics.IgnoreCollision(rootCollider, remoteCols[c], true);
+            }
         }
     }
 
@@ -212,6 +265,12 @@ public class Controller : MonoBehaviour
             else
                 return;
         }
+
+        if (rb == null || rb.isKinematic)
+            return;
+
+        // Chặn vận tốc NaN/Infinity hoặc xung lực vật lý bất thường ngay đầu FixedUpdate
+        SanitizeAndClampVelocity();
 
         if (_jumpUngroundedTimer > 0f)
             _jumpUngroundedTimer -= Time.fixedDeltaTime;
@@ -340,21 +399,32 @@ public class Controller : MonoBehaviour
 
             if (bodyBounds.min.y >= _activeLadder.topExitY - 0.20f && v >= -0.05f)
             {
-                Vector3 roofDir = _activeLadder.ladderFacingOut;
+                Vector3 roofDir = -_activeLadder.ladderFacingOut;
                 roofDir.y = 0f;
                 if (roofDir.sqrMagnitude > 0.001f) roofDir.Normalize();
                 else roofDir = camForward;
 
+                // Kiểm tra hướng bước lên nóc an toàn (không xuyên tường / không văng OOB)
+                Vector3 candidateExit = rb.position + new Vector3(roofDir.x * 1.4f, 0.55f, roofDir.z * 1.4f);
+                if (!IsStepDestinationClear(bodyBounds, candidateExit))
+                {
+                    Vector3 fallbackDir = _activeLadder.ladderFacingOut;
+                    fallbackDir.y = 0f;
+                    if (fallbackDir.sqrMagnitude > 0.001f) fallbackDir.Normalize();
+                    Vector3 altExit = rb.position + new Vector3(fallbackDir.x * 1.1f, 0.45f, fallbackDir.z * 1.1f);
+                    candidateExit = IsStepDestinationClear(bodyBounds, altExit) ? altExit : rb.position + Vector3.up * 0.35f;
+                }
+
                 _isClimbingLadder = false;
                 _ladderRegrabCooldown = 0.65f;
                 rb.useGravity = true;
-                rb.position = rb.position + new Vector3(roofDir.x * 1.6f, 0.45f, roofDir.z * 1.6f);
+                rb.position = candidateExit;
                 Physics.SyncTransforms();
-                rb.linearVelocity = new Vector3(roofDir.x * walkSpeed * 0.75f, -2f, roofDir.z * walkSpeed * 0.75f);
+                rb.linearVelocity = new Vector3(roofDir.x * walkSpeed * 0.55f, -2f, roofDir.z * walkSpeed * 0.55f);
                 IsGrounded = false;
                 _wasGrounded = false;
                 IsRunning = false;
-                HorizontalSpeed = walkSpeed * 0.75f;
+                HorizontalSpeed = walkSpeed * 0.55f;
                 NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
                 RotateTowardsCamera();
                 return;
@@ -462,6 +532,7 @@ public class Controller : MonoBehaviour
             rb.linearVelocity = new Vector3(nextHoriz.x, vy, nextHoriz.z);
         }
 
+        SanitizeAndClampVelocity();
         _wasGrounded = grounded;
 
         Vector3 horizVel = rb.linearVelocity;
@@ -470,6 +541,55 @@ public class Controller : MonoBehaviour
         NormalizedMoveSpeed = Mathf.Clamp01(HorizontalSpeed / Mathf.Max(0.01f, runSpeed));
 
         RotateTowardsCamera();
+    }
+
+    private void SanitizeAndClampVelocity()
+    {
+        if (rb == null || rb.isKinematic)
+            return;
+
+        Vector3 vel = rb.linearVelocity;
+        if (float.IsNaN(vel.x) || float.IsNaN(vel.y) || float.IsNaN(vel.z) ||
+            float.IsInfinity(vel.x) || float.IsInfinity(vel.y) || float.IsInfinity(vel.z))
+        {
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+            return;
+        }
+
+        float maxHoriz = Mathf.Max(runSpeed * 1.35f, maxHorizontalSpeed);
+        Vector2 horiz = new Vector2(vel.x, vel.z);
+        if (horiz.sqrMagnitude > maxHoriz * maxHoriz)
+        {
+            horiz = horiz.normalized * maxHoriz;
+            vel.x = horiz.x;
+            vel.z = horiz.y;
+        }
+
+        float jumpCeiling = Mathf.Max(maxUpwardSpeed, Mathf.Sqrt(2f * Mathf.Max(1f, customGravity) * Mathf.Max(0.5f, jumpHeight)) * 1.25f);
+        vel.y = Mathf.Clamp(vel.y, -Mathf.Max(20f, maxFallSpeed), jumpCeiling);
+        rb.linearVelocity = vel;
+    }
+
+    private bool IsStepDestinationClear(Bounds currentBounds, Vector3 candidateRootPos)
+    {
+        Vector3 delta = candidateRootPos - rb.position;
+        float radius = Mathf.Max(0.25f, Mathf.Min(currentBounds.extents.x, currentBounds.extents.z) * 0.88f);
+        Vector3 p1 = new Vector3(currentBounds.center.x + delta.x, currentBounds.min.y + delta.y + radius + 0.1f, currentBounds.center.z + delta.z);
+        Vector3 p2 = new Vector3(currentBounds.center.x + delta.x, Mathf.Max(p1.y + 0.1f, currentBounds.max.y + delta.y - radius - 0.05f), currentBounds.center.z + delta.z);
+
+        Collider[] overlaps = Physics.OverlapCapsule(p1, p2, radius, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < overlaps.Length; i++)
+        {
+            if (IsOwnOrIgnoredCollider(overlaps[i])) continue;
+            return false;
+        }
+
+        MapSafetyBounds safety = FindFirstObjectByType<MapSafetyBounds>();
+        if (safety != null && !safety.IsWithinPlayableBounds(candidateRootPos))
+            return false;
+
+        return true;
     }
 
     private void GetPlanarCameraAxes(out Vector3 camForward, out Vector3 camRight)
@@ -596,7 +716,11 @@ public class Controller : MonoBehaviour
         }
 
         float lift = Mathf.Min(bestStepDelta + 0.08f, stepClimbSpeed * Time.fixedDeltaTime);
-        rb.position = rb.position + new Vector3(0f, lift, 0f);
+        Vector3 candidatePos = rb.position + new Vector3(0f, lift, 0f);
+        if (!IsStepDestinationClear(b, candidatePos))
+            return false;
+
+        rb.position = candidatePos;
         Physics.SyncTransforms();
         return true;
     }
