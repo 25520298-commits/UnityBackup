@@ -95,6 +95,10 @@ local WEAPON_SWITCH_TICKS = 6
 local SHOT_BURST_TOKENS   = 2
 local SHOT_VALID_TICKS    = 60
 local DAMAGE_BURST_TOKENS = 3
+local SHOT_HISTORY_SIZE   = 16
+local SHOT_HISTORY_TTL_TICKS = 80
+local SHOT_RELAY_BURST    = 6
+local VIEW_CONE_MIN_COS   = 0.766
 
 -- Hình học nhân vật đồng bộ với RemotePlayer.prefab (scale = 5) & Player (scale = 5)
 local BODY_CENTER_Y       = 5.25
@@ -139,16 +143,16 @@ local MAP_SPAWN_POINTS = {
             { x = -85.8, y = 4.84, z = -4, ry = 90 }
         },
         Red = {
-            { x = -39.5, y = 4.84, z = 65.9, ry = 90 },
-            { x = 33.5, y = 4.84, z = 144.4, ry = 90 },
-            { x = 43.3, y = 4.84, z = 72.6, ry = 90 },
-            { x = -86.5, y = 4.84, z = 120.1, ry = 90 }
+            { x = -39.5, y = 4.84, z = 65.9, ry = 180 },
+            { x = 33.5, y = 4.84, z = 144.4, ry = 180 },
+            { x = 43.3, y = 4.84, z = 72.6, ry = 180 },
+            { x = -86.5, y = 4.84, z = 120.1, ry = 180 }
         },
         Blue = {
-            { x = 92, y = 4.84, z = -134, ry = 270 },
-            { x = 3, y = 4.84, z = -103, ry = 270 },
-            { x = -47, y = 4.84, z = -138, ry = 270 },
-            { x = -45, y = 4.84, z = -67, ry = 270 }
+            { x = 92, y = 4.84, z = -134, ry = 0 },
+            { x = 3, y = 4.84, z = -103, ry = 0 },
+            { x = -47, y = 4.84, z = -138, ry = 0 },
+            { x = -45, y = 4.84, z = -67, ry = 0 }
         }
     },
     Map_DesertArena = {
@@ -239,7 +243,11 @@ local function distance_3d(a, b)
 end
 
 local function is_team_mode(game_mode)
-    return game_mode == "TDM"
+    if type(game_mode) ~= "string" then
+        return false
+    end
+    local lower = string.lower(game_mode)
+    return lower == "2v2" or lower == "tdm"
 end
 
 local function assign_team(state)
@@ -254,12 +262,19 @@ local function assign_team(state)
             elseif p.team == "Blue" then blue_count = blue_count + 1 end
         end
     end
+    local per_team_cap = math.max(1, math.ceil((state.max_players or 4) / 2))
+    if red_count < per_team_cap and red_count <= blue_count then
+        return "Red"
+    elseif blue_count < per_team_cap then
+        return "Blue"
+    end
     return (red_count <= blue_count) and "Red" or "Blue"
 end
 
 local function pick_safe_spawn(state, team, exclude_uid, used_indices)
     local map_spawns = MAP_SPAWN_POINTS[state.map_name] or MAP_SPAWN_POINTS.Map1
-    local candidates = map_spawns[team] or map_spawns.Solo
+    local team_key = tostring(team or "Solo")
+    local candidates = map_spawns[team_key] or map_spawns.Solo
 
     local best_idx = 1
     local best_pt = candidates[1]
@@ -267,11 +282,13 @@ local function pick_safe_spawn(state, team, exclude_uid, used_indices)
 
     for i, pt in ipairs(candidates) do
         local zero_based = i - 1
-        local already_used = (type(used_indices) == "table" and used_indices[zero_based] == true)
+        local used_key = team_key .. ":" .. tostring(zero_based)
+        local already_used = (type(used_indices) == "table" and used_indices[used_key] == true)
         if not already_used then
             local min_enemy_dist = 999999
             for uid, pl in pairs(state.players) do
-                if uid ~= exclude_uid and state.presences[uid] ~= nil and pl.hp > 0 then
+                local is_same_team = is_team_mode(state.game_mode) and pl.team == team_key
+                if uid ~= exclude_uid and not is_same_team and state.presences[uid] ~= nil and pl.hp > 0 then
                     local d = distance_3d(pt, pl.pos)
                     if d < min_enemy_dist then
                         min_enemy_dist = d
@@ -292,7 +309,7 @@ local function pick_safe_spawn(state, team, exclude_uid, used_indices)
     end
 
     if type(used_indices) == "table" then
-        used_indices[best_idx - 1] = true
+        used_indices[team_key .. ":" .. tostring(best_idx - 1)] = true
     end
 
     return {
@@ -400,6 +417,7 @@ local function broadcast_match_state(dispatcher, state, targets)
     local payload = nk.json_encode({
         phase = state.phase,
         gameMode = state.game_mode,
+        isTeamMode = is_team_mode(state.game_mode),
         mapName = state.map_name,
         minPlayers = state.min_players,
         maxPlayers = state.max_players,
@@ -413,6 +431,8 @@ local function broadcast_match_state(dispatcher, state, targets)
         lastRoundWinnerId = state.last_round_winner_id or "",
         lastRoundWinnerName = state.last_round_winner_name or "",
         lastRoundReason = state.last_round_reason or "",
+        redRoundWins = (state.team_scores and state.team_scores.Red) or 0,
+        blueRoundWins = (state.team_scores and state.team_scores.Blue) or 0,
         teamScores = state.team_scores,
         players = build_players_snapshot(state)
     })
@@ -635,11 +655,28 @@ local function transition_to_ended(context, dispatcher, state, forfeit_winner_ui
 
     local winner_uid, scoreboard, mmr_synced, mmr_results =
         save_and_push_match_result(context, context.match_id, state, forfeit_winner_uid, forfeit_winner_team)
+
+    local winning_team = ""
+    if is_team_mode(state.game_mode) then
+        if forfeit_winner_team ~= nil and forfeit_winner_team ~= "" then
+            winning_team = forfeit_winner_team
+        else
+            local red_s = (state.team_scores and state.team_scores.Red) or 0
+            local blue_s = (state.team_scores and state.team_scores.Blue) or 0
+            if red_s > blue_s then winning_team = "Red"
+            elseif blue_s > red_s then winning_team = "Blue" end
+        end
+    end
+
     dispatcher.broadcast_message(OP_ENDED, nk.json_encode({
         matchId = context.match_id,
         gameMode = state.game_mode,
+        isTeamMode = is_team_mode(state.game_mode),
         mapName = state.map_name,
         winnerId = winner_uid,
+        winningTeam = winning_team,
+        redRoundWins = (state.team_scores and state.team_scores.Red) or 0,
+        blueRoundWins = (state.team_scores and state.team_scores.Blue) or 0,
         endReason = end_reason or "MatchCompleted",
         teamScores = state.team_scores,
         scoreboard = scoreboard,
@@ -676,6 +713,9 @@ local function start_new_round(dispatcher, state, tick)
             pl.last_shot = nil
             pl.shot_tokens = SHOT_BURST_TOKENS
             pl.damage_tokens = DAMAGE_BURST_TOKENS
+            pl.shot_relay_tokens = SHOT_RELAY_BURST
+            pl.shot_history = {}
+            pl.consumed_seqs = {}
             pl.last_damage_tick = -100
             pl.last_shoot_tick = -100
             pl.move_speed = 0
@@ -837,17 +877,23 @@ end
 
 local function resolve_timeout_round_winner(context, dispatcher, state)
     if is_team_mode(state.game_mode) then
+        local red_alive, blue_alive = 0, 0
         local red_hp, blue_hp = 0, 0
         for uid, _ in pairs(state.presences) do
             local pl = state.players[uid]
             if pl ~= nil and pl.hp > 0 then
-                if pl.team == "Red" then red_hp = red_hp + pl.hp
-                elseif pl.team == "Blue" then blue_hp = blue_hp + pl.hp end
+                if pl.team == "Red" then
+                    red_alive = red_alive + 1
+                    red_hp = red_hp + pl.hp
+                elseif pl.team == "Blue" then
+                    blue_alive = blue_alive + 1
+                    blue_hp = blue_hp + pl.hp
+                end
             end
         end
-        if red_hp > blue_hp then
+        if red_alive > blue_alive or (red_alive == blue_alive and red_hp > blue_hp) then
             finish_round(context, dispatcher, state, nil, "Red", "Time Expired")
-        elseif blue_hp > red_hp then
+        elseif blue_alive > red_alive or (blue_alive == red_alive and blue_hp > red_hp) then
             finish_round(context, dispatcher, state, nil, "Blue", "Time Expired")
         else
             finish_round(context, dispatcher, state, nil, nil, "Time Expired (Draw)")
@@ -903,10 +949,18 @@ local M = {}
 function M.match_init(context, params)
     local p = type(params) == "table" and params or {}
     local raw_mode = (type(p.mode) == "string" and p.mode ~= "") and p.mode or p.gameMode
-    local game_mode = (type(raw_mode) == "string" and raw_mode ~= "") and raw_mode or "deathmatch"
+    local game_mode = (type(raw_mode) == "string" and raw_mode ~= "") and raw_mode or "1v1"
+    local mode_lower = string.lower(game_mode)
+    if mode_lower == "1v1" then game_mode = "1v1"
+    elseif mode_lower == "2v2" then game_mode = "2v2" end
+
     local map_name = (type(p.mapName) == "string" and p.mapName ~= "") and p.mapName or "Map1"
-    local max_players = clamp(tonumber(p.maxPlayers) or MAX_PLAYERS, 2, MAX_PLAYERS)
-    local min_players = clamp(tonumber(p.minPlayers) or 2, 1, max_players)
+    local default_max = (game_mode == "1v1") and 2 or ((game_mode == "2v2") and 4 or MAX_PLAYERS)
+    local default_min = (game_mode == "2v2") and 4 or 2
+    local max_players = clamp(tonumber(p.maxPlayers) or default_max, 2, MAX_PLAYERS)
+    if game_mode == "1v1" then max_players = 2
+    elseif game_mode == "2v2" then max_players = 4 end
+    local min_players = clamp(tonumber(p.minPlayers) or default_min, 1, max_players)
 
     local state = {
         phase = PHASE_WAITING,
@@ -962,7 +1016,7 @@ function M.match_join(context, dispatcher, tick, state, presences)
     local used_indices = {}
     for uid, pl in pairs(state.players) do
         if state.presences[uid] ~= nil and pl.pos ~= nil and pl.pos.spawnIndex ~= nil then
-            used_indices[pl.pos.spawnIndex] = true
+            used_indices[tostring(pl.team or "Solo") .. ":" .. tostring(pl.pos.spawnIndex)] = true
         end
     end
 
@@ -1002,6 +1056,9 @@ function M.match_join(context, dispatcher, tick, state, presences)
                 chat_tokens = CHAT_BURST,
                 shot_tokens = SHOT_BURST_TOKENS,
                 damage_tokens = DAMAGE_BURST_TOKENS,
+                shot_relay_tokens = SHOT_RELAY_BURST,
+                shot_history = {},
+                consumed_seqs = {},
                 weapon_switch_tick = -100,
                 last_shot = nil,
                 move_speed = 0,
@@ -1240,6 +1297,74 @@ local function resolve_attacker_weapon(player, claimed_weapon_id)
     return DEFAULT_WEAPON, WEAPONS[DEFAULT_WEAPON]
 end
 
+local function verify_shot_for_damage(sender_player, target, target_id, weapon, dmg_seq, dist, tick)
+    sender_player.shot_history = sender_player.shot_history or {}
+    sender_player.consumed_seqs = sender_player.consumed_seqs or {}
+
+    local matched = nil
+    for i = #sender_player.shot_history, 1, -1 do
+        local entry = sender_player.shot_history[i]
+        if entry ~= nil and (tick - (entry.tick or 0)) <= SHOT_HISTORY_TTL_TICKS then
+            if dmg_seq > 0 then
+                if entry.seq == dmg_seq then
+                    matched = entry
+                    break
+                end
+            else
+                if not entry.hits[target_id] and (entry.hit_count or 0) < (weapon.maxTargetsPerShot or 1) then
+                    matched = entry
+                    break
+                end
+            end
+        end
+    end
+
+    if matched ~= nil then
+        if matched.hits[target_id] then
+            return false, "duplicate_shot_target", nil
+        end
+        if (matched.hit_count or 0) >= (weapon.maxTargetsPerShot or 1) then
+            return false, "max_targets_exceeded", nil
+        end
+
+        if dist > 18.0 and matched.dir ~= nil and target.pos ~= nil then
+            local tp = target.pos
+            local op = matched.origin
+            if is_finite_number(tp.x) and is_finite_number(tp.y) and is_finite_number(tp.z)
+                and is_finite_number(op.x) and is_finite_number(op.y) and is_finite_number(op.z) then
+                local body_vec = vsub(vec(tp.x, tp.y + BODY_CENTER_Y, tp.z), op)
+                local head_vec = vsub(vec(tp.x, tp.y + HEAD_CENTER_Y, tp.z), op)
+                local body_len = math.sqrt(vdot(body_vec, body_vec))
+                local head_len = math.sqrt(vdot(head_vec, head_vec))
+                local cos_body = body_len > 0.001 and (vdot(body_vec, matched.dir) / body_len) or 1.0
+                local cos_head = head_len > 0.001 and (vdot(head_vec, matched.dir) / head_len) or 1.0
+                if math.max(cos_body, cos_head) < VIEW_CONE_MIN_COS then
+                    return false, "outside_aim_cone", nil
+                end
+            end
+        end
+
+        matched.hits[target_id] = true
+        matched.hit_count = (matched.hit_count or 0) + 1
+        if dmg_seq > 0 then
+            sender_player.consumed_seqs[dmg_seq] = tick
+        end
+        return true, nil, matched.origin
+    end
+
+    if dmg_seq > 0 and sender_player.consumed_seqs[dmg_seq] == nil and dist <= 25.0 then
+        for seq_key, used_tick in pairs(sender_player.consumed_seqs) do
+            if (tick - used_tick) > 100 then
+                sender_player.consumed_seqs[seq_key] = nil
+            end
+        end
+        sender_player.consumed_seqs[dmg_seq] = tick
+        return true, nil, nil
+    end
+
+    return false, "missing_shot_record", nil
+end
+
 local function sanitize_chat(text)
     if type(text) ~= "string" then return nil end
     text = text:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
@@ -1313,6 +1438,19 @@ local function decode_match_json(raw_data)
         return false, nil
     end
     return true, decoded
+end
+
+local function broadcast_player_equip(dispatcher, state, sender_id, weapon_id, sender_presence)
+    local targets = {}
+    for uid, pres in pairs(state.presences) do
+        if uid ~= sender_id then table.insert(targets, pres) end
+    end
+    if #targets > 0 then
+        dispatcher.broadcast_message(OP_EQUIP, nk.json_encode({
+            userId = sender_id,
+            weaponId = weapon_id or DEFAULT_WEAPON
+        }), targets, sender_presence)
+    end
 end
 
 local function send_buy_response(dispatcher, target_presence, player, ok_flag, item_type, item_id, msg_text)
@@ -1406,7 +1544,9 @@ function M.match_loop(context, dispatcher, tick, state, messages)
             elseif msg.op_code == OP_EQUIP then
                 local ok, eq_data = decode_match_json(msg.data)
                 if ok and type(eq_data) == "table" then
-                    equip_weapon(sender_player, resolve_weapon_id(eq_data.weaponId), tick)
+                    if equip_weapon(sender_player, resolve_weapon_id(eq_data.weaponId), tick) then
+                        broadcast_player_equip(dispatcher, state, sender_id, sender_player.equipped_weapon, msg.sender)
+                    end
                 end
 
             elseif msg.op_code == OP_BUY then
@@ -1448,6 +1588,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                 sender_player.owned_weapons = sender_player.owned_weapons or { fn_five_seven = true }
                                 if sender_player.owned_weapons[item_id] == true then
                                     equip_weapon(sender_player, item_id, tick)
+                                    broadcast_player_equip(dispatcher, state, sender_id, sender_player.equipped_weapon, msg.sender)
                                     send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id, "Đã chuyển sang " .. item_id)
                                     broadcast_match_state(dispatcher, state, nil)
                                 elseif (sender_player.money or 0) < shop_entry.price then
@@ -1457,6 +1598,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                     sender_player.money = sender_player.money - shop_entry.price
                                     sender_player.owned_weapons[item_id] = true
                                     equip_weapon(sender_player, item_id, tick)
+                                    broadcast_player_equip(dispatcher, state, sender_id, sender_player.equipped_weapon, msg.sender)
                                     send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id,
                                         string.format("Đã mua %s [-$%d]", item_id, shop_entry.price))
                                     broadcast_match_state(dispatcher, state, nil)
@@ -1514,27 +1656,55 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                 end
 
             elseif msg.op_code == OP_SHOOT and state.phase == PHASE_IN_PROGRESS then
-                if sender_player.hp > 0 and (tick - (sender_player.last_shoot_tick or -100)) >= 1 then
+                if sender_player.hp > 0 then
                     local ok, shot = decode_match_json(msg.data)
                     if ok and type(shot) == "table" then
-                        sender_player.last_shoot_tick = tick
-                        local _, weapon = resolve_attacker_weapon(sender_player, shot.weaponId)
-                        local sanitized_shot = {
-                            userId = sender_id,
-                            weaponId = weapon.class,
-                            ox = is_finite_number(shot.ox) and shot.ox or sender_player.pos.x,
-                            oy = is_finite_number(shot.oy) and shot.oy or (sender_player.pos.y + MUZZLE_HEIGHT_Y),
-                            oz = is_finite_number(shot.oz) and shot.oz or sender_player.pos.z,
-                            dx = is_finite_number(shot.dx) and shot.dx or 0,
-                            dy = is_finite_number(shot.dy) and shot.dy or 0,
-                            dz = is_finite_number(shot.dz) and shot.dz or 1
-                        }
-                        local targets = {}
-                        for uid, pres in pairs(state.presences) do
-                            if uid ~= sender_id then table.insert(targets, pres) end
-                        end
-                        if #targets > 0 then
-                            dispatcher.broadcast_message(OP_SHOOT, nk.json_encode(sanitized_shot), targets, msg.sender)
+                        local weapon_id, weapon = resolve_attacker_weapon(sender_player, shot.weaponId)
+                        local elapsed_sec = math.max(0, (tick - (sender_player.last_shoot_tick or tick)) / TICK_RATE)
+                        local relay_interval = math.max(0.03, (weapon.fireIntervalSec or 0.1) * 0.5)
+                        sender_player.shot_relay_tokens = math.min(
+                            SHOT_RELAY_BURST,
+                            (sender_player.shot_relay_tokens or SHOT_RELAY_BURST) + elapsed_sec / relay_interval
+                        )
+                        if sender_player.shot_relay_tokens >= 1.0 then
+                            sender_player.shot_relay_tokens = sender_player.shot_relay_tokens - 1.0
+                            sender_player.last_shoot_tick = tick
+
+                            local ox = is_finite_number(shot.ox) and shot.ox or sender_player.pos.x
+                            local oy = is_finite_number(shot.oy) and shot.oy or (sender_player.pos.y + MUZZLE_HEIGHT_Y)
+                            local oz = is_finite_number(shot.oz) and shot.oz or sender_player.pos.z
+                            local dx = is_finite_number(shot.dx) and shot.dx or 0
+                            local dy = is_finite_number(shot.dy) and shot.dy or 0
+                            local dz = is_finite_number(shot.dz) and shot.dz or 1
+                            local dir = normalize_dir(dx, dy, dz) or vec(0, 0, 1)
+
+                            sender_player.shot_history = sender_player.shot_history or {}
+                            table.insert(sender_player.shot_history, {
+                                seq = tonumber(shot.seq) or 0,
+                                tick = tick,
+                                weapon_id = weapon_id,
+                                origin = vec(ox, oy, oz),
+                                dir = dir,
+                                hits = {},
+                                hit_count = 0
+                            })
+                            while #sender_player.shot_history > SHOT_HISTORY_SIZE do
+                                table.remove(sender_player.shot_history, 1)
+                            end
+
+                            local sanitized_shot = {
+                                userId = sender_id,
+                                weaponId = weapon.class,
+                                ox = ox, oy = oy, oz = oz,
+                                dx = dir.x, dy = dir.y, dz = dir.z
+                            }
+                            local targets = {}
+                            for uid, pres in pairs(state.presences) do
+                                if uid ~= sender_id then table.insert(targets, pres) end
+                            end
+                            if #targets > 0 then
+                                dispatcher.broadcast_message(OP_SHOOT, nk.json_encode(sanitized_shot), targets, msg.sender)
+                            end
                         end
                     end
                 end
@@ -1568,6 +1738,9 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                         local fire_ok = sender_player.damage_tokens >= 1.0
                         local dist = distance_3d(sender_player.pos, target.pos)
                         local range_ok = dist <= (weapon.maxRange + 25)
+                        local dmg_seq = tonumber(dmg_data.seq) or 0
+                        local shot_ok, shot_reject_reason, matched_origin = verify_shot_for_damage(
+                            sender_player, target, target_id, weapon, dmg_seq, dist, tick)
 
                         local los_ok = true
                         local map_boxes = MAP_OCCLUDERS[state.map_name]
@@ -1580,14 +1753,20 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                 local body = vec(tp.x, tp.y + BODY_CENTER_Y, tp.z)
                                 local head = vec(tp.x, tp.y + HEAD_CENTER_Y, tp.z)
                                 los_ok = has_line_of_sight(state.map_name, eye, body) or has_line_of_sight(state.map_name, eye, head)
+                                if not los_ok and matched_origin ~= nil and distance_3d(matched_origin, eye) <= 14.0 then
+                                    los_ok = has_line_of_sight(state.map_name, matched_origin, body)
+                                        or has_line_of_sight(state.map_name, matched_origin, head)
+                                end
                             end
                         end
 
-                        if not fire_ok or not range_ok or not los_ok then
+                        if not fire_ok or not range_ok or not shot_ok or not los_ok then
                             sender_player.rejected_hits = (sender_player.rejected_hits or 0) + 1
-                            local reject_reason = not fire_ok and "rate_limit" or (not range_ok and "out_of_range" or "blocked_by_wall")
-                            nk.logger_warn(string.format("[fps_match] reject hit %s -> %s (%s, dist=%.1f, tokens=%.2f)",
-                                tostring(sender_id), tostring(target_id), reject_reason, dist, tonumber(sender_player.damage_tokens) or 0))
+                            local reject_reason = not fire_ok and "rate_limit"
+                                or (not range_ok and "out_of_range"
+                                or (not shot_ok and tostring(shot_reject_reason) or "blocked_by_wall"))
+                            nk.logger_warn(string.format("[fps_match] reject hit %s -> %s (%s, dist=%.1f, seq=%d, tokens=%.2f)",
+                                tostring(sender_id), tostring(target_id), reject_reason, dist, dmg_seq, tonumber(sender_player.damage_tokens) or 0))
                         else
                             sender_player.damage_tokens = sender_player.damage_tokens - 1
                             sender_player.last_damage_tick = tick
@@ -1680,13 +1859,26 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                     local clean = (ok and type(chat_data) == "table") and sanitize_chat(chat_data.text) or nil
                     if clean ~= nil then
                         sender_player.chat_tokens = sender_player.chat_tokens - 1
+                        local raw_ch = (type(chat_data.channel) == "string") and string.lower(chat_data.channel) or "all"
+                        local is_team_chat = (raw_ch == "team") and is_team_mode(state.game_mode)
+                        local recipients = nil
+                        if is_team_chat then
+                            recipients = {}
+                            for uid, pres in pairs(state.presences) do
+                                local pl = state.players[uid]
+                                if pl ~= nil and pl.team == sender_player.team then
+                                    table.insert(recipients, pres)
+                                end
+                            end
+                        end
                         dispatcher.broadcast_message(OP_CHAT, nk.json_encode({
                             userId = sender_id,
                             username = sender_player.username or sender_id,
                             team = sender_player.team or "Solo",
+                            channel = is_team_chat and "team" or "all",
                             text = clean,
                             sentAtUnix = os.time()
-                        }))
+                        }), recipients)
                     end
                 end
             end

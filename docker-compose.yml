@@ -30,7 +30,7 @@ services:
       - ./data/modules:/nakama/data/modules
     ports:
       - "127.0.0.1:7349:7349"
-      - "7350:7350"
+      - "127.0.0.1:7350:7350"
       - "127.0.0.1:7351:7351"
     environment:
       - GAME_BACKEND_URL=${GAME_BACKEND_URL:-http://host.docker.internal:5259}
