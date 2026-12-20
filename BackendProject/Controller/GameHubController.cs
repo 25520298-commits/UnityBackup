@@ -140,13 +140,15 @@ public class GameHubController : ControllerBase
     [HttpGet("leaderboard")]
     public async Task<IActionResult> GetLeaderboard(
         [FromQuery] int seasonId = 0,
-        [FromQuery] string queueType = "deathmatch",
+        [FromQuery] string queueType = "1v1",
         [FromQuery] int limit = 50,
         CancellationToken ct = default)
     {
         var normalizedQueue = string.IsNullOrWhiteSpace(queueType)
-            ? "deathmatch"
+            ? "1v1"
             : queueType.Trim().ToLowerInvariant();
+        if (normalizedQueue.Length > 32)
+            return BadRequest(new { message = "QueueType tối đa 32 ký tự." });
         var clampedLimit = Math.Clamp(limit, 1, 100);
 
         Season? season = seasonId > 0

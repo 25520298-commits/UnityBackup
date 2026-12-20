@@ -15,8 +15,10 @@ namespace GameClient.Networking
     /// </summary>
     public class MatchGameplayBridge : MonoBehaviour
     {
+        public static MatchGameplayBridge ActiveInstance { get; private set; }
+
         [Header("Match Settings")]
-        [SerializeField] private string gameMode = "deathmatch";
+        [SerializeField] private string gameMode = "1v1";
         [SerializeField] private string mapName = "Map1";
         [SerializeField] private string mainMenuSceneName = "MainMenuUI";
         [SerializeField] private bool autoJoinOnStart = true;
@@ -38,7 +40,12 @@ namespace GameClient.Networking
         private EndedScoreRowDto[] _finalScoreboard;
         private MmrResultDto[] _finalMmrResults;
         private string _winnerUserId = string.Empty;
+        private string _winningTeam = string.Empty;
         private string _endReason = string.Empty;
+        private bool _isTeamMode;
+        private string _localTeam = "Solo";
+        private int _redRoundWins;
+        private int _blueRoundWins;
         private string _currentPhase = "Connecting";
         private string _previousPhase = string.Empty;
         private string _statusMessage = "Đang kết nối tới máy chủ trận đấu...";
@@ -91,6 +98,11 @@ namespace GameClient.Networking
         public float CountdownSeconds => _countdownSeconds;
         public float RoundEndSeconds => _roundEndSeconds;
         public string GameMode => gameMode;
+        public bool IsTeamMode => _isTeamMode;
+        public string LocalTeam => _localTeam;
+        public int RedRoundWins => _redRoundWins;
+        public int BlueRoundWins => _blueRoundWins;
+        public string WinningTeam => _winningTeam;
         public string MapName => mapName;
         public int MinPlayers => _minPlayers;
         public int MaxPlayers => _maxPlayers;
@@ -122,11 +134,44 @@ namespace GameClient.Networking
         {
             get
             {
+                if (_isTeamMode)
+                    return Mathf.Max(_redRoundWins, _blueRoundWins);
                 int m = 0;
                 for (int i = 0; i < _scoreboardPlayers.Count; i++)
                     if (_scoreboardPlayers[i] != null && _scoreboardPlayers[i].roundWins > m) m = _scoreboardPlayers[i].roundWins;
                 return m;
             }
+        }
+
+        public static bool IsTeamModeName(string mode)
+        {
+            if (string.IsNullOrWhiteSpace(mode)) return false;
+            return string.Equals(mode.Trim(), "2v2", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(mode.Trim(), "TDM", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public bool IsTeammate(string userId, string remoteTeam = null)
+        {
+            if (!_isTeamMode) return false;
+            if (string.IsNullOrEmpty(_localTeam) || string.Equals(_localTeam, "Solo", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string candidateTeam = remoteTeam;
+            if (string.IsNullOrEmpty(candidateTeam) && !string.IsNullOrEmpty(userId))
+            {
+                for (int i = 0; i < _scoreboardPlayers.Count; i++)
+                {
+                    var p = _scoreboardPlayers[i];
+                    if (p != null && string.Equals(p.userId, userId, StringComparison.Ordinal))
+                    {
+                        candidateTeam = p.team;
+                        break;
+                    }
+                }
+            }
+
+            return !string.IsNullOrEmpty(candidateTeam) &&
+                   string.Equals(candidateTeam, _localTeam, StringComparison.OrdinalIgnoreCase);
         }
         public EndedScoreRowDto[] FinalScoreboard => _finalScoreboard;
         public MmrResultDto[] FinalMmrResults => _finalMmrResults;
@@ -164,6 +209,7 @@ namespace GameClient.Networking
 
         private void Awake()
         {
+            ActiveInstance = this;
             ResolveReferences();
             DisableLeftoverTrainingElements();
             if (localPlayerGetHit != null)
@@ -239,6 +285,8 @@ namespace GameClient.Networking
 
         private void OnDestroy()
         {
+            if (ActiveInstance == this)
+                ActiveInstance = null;
             UnsubscribeEvents();
             if (_solidDarkTex != null)
             {
@@ -294,6 +342,7 @@ namespace GameClient.Networking
             matchSync.OnShootReceived += HandleShootReceived;
             matchSync.OnMatchEndedRawReceived += HandleMatchEndedRaw;
             matchSync.OnBuyResultReceived += HandleBuyResultReceived;
+            matchSync.OnEquipReceived += HandleEquipReceived;
             _isSubscribed = true;
         }
 
@@ -321,6 +370,7 @@ namespace GameClient.Networking
             matchSync.OnShootReceived -= HandleShootReceived;
             matchSync.OnMatchEndedRawReceived -= HandleMatchEndedRaw;
             matchSync.OnBuyResultReceived -= HandleBuyResultReceived;
+            matchSync.OnEquipReceived -= HandleEquipReceived;
             _isSubscribed = false;
         }
 
@@ -422,8 +472,11 @@ namespace GameClient.Networking
                 }
 
                 _hasReceivedStateSync = false;
-                _statusMessage = $"Đang tìm trận {gameMode} ({mapName})...";
-                IMatch joined = await manager.FindAndJoinMatchAsync(gameMode, mapName);
+                string modeToJoin = !string.IsNullOrWhiteSpace(manager.CurrentMatchMode) ? manager.CurrentMatchMode : gameMode;
+                int minReq = string.Equals(modeToJoin, "2v2", StringComparison.OrdinalIgnoreCase) ? 4 : 2;
+                int maxReq = string.Equals(modeToJoin, "2v2", StringComparison.OrdinalIgnoreCase) ? 4 : 2;
+                _statusMessage = $"Đang tìm trận {UITheme.ModeDisplayName(modeToJoin)} ({mapName})...";
+                IMatch joined = await manager.FindAndJoinMatchAsync(modeToJoin, mapName, minReq, maxReq);
                 if (joined == null)
                 {
                     _currentPhase = "Error";
@@ -514,6 +567,10 @@ namespace GameClient.Networking
             _previousPhase = _currentPhase;
             int prevRound = _currentRound;
             _currentPhase = string.IsNullOrEmpty(sync.phase) ? _currentPhase : sync.phase;
+            if (!string.IsNullOrEmpty(sync.gameMode)) gameMode = sync.gameMode;
+            _isTeamMode = sync.isTeamMode || IsTeamModeName(gameMode);
+            _redRoundWins = sync.redRoundWins > 0 || sync.teamScores == null ? sync.redRoundWins : sync.teamScores.Red;
+            _blueRoundWins = sync.blueRoundWins > 0 || sync.teamScores == null ? sync.blueRoundWins : sync.teamScores.Blue;
             if (!string.IsNullOrEmpty(sync.mapName)) mapName = sync.mapName;
             if (sync.minPlayers > 0) _minPlayers = sync.minPlayers;
             if (sync.maxPlayers > 0) _maxPlayers = sync.maxPlayers;
@@ -567,6 +624,8 @@ namespace GameClient.Networking
 
                     if (isLocal)
                     {
+                        if (!string.IsNullOrEmpty(p.team))
+                            _localTeam = p.team;
                         _localMoney = Mathf.Max(0, p.money);
                         _localArmor = Mathf.Max(0, p.armor);
                         if (p.maxArmor > 0) _localMaxArmor = p.maxArmor;
@@ -611,7 +670,21 @@ namespace GameClient.Networking
                     {
                         if (matchSync != null && matchSync.TryGetRemotePlayer(p.userId, out RemotePlayerIdentity remote))
                         {
-                            remote.SyncStateFromServer(p.hp, p.username, p.team, p.armor);
+                            remote.SyncStateFromServer(p.hp, p.username, p.team, p.armor, p.equippedWeapon);
+                        }
+                    }
+                }
+
+                // Đồng bộ lại OverheadHUD cho tất cả RemotePlayer sau khi biết chính xác _localTeam
+                if (_isTeamMode && matchSync != null)
+                {
+                    for (int i = 0; i < _scoreboardPlayers.Count; i++)
+                    {
+                        var sp = _scoreboardPlayers[i];
+                        if (sp != null && !string.Equals(sp.userId, localUid, StringComparison.Ordinal) &&
+                            matchSync.TryGetRemotePlayer(sp.userId, out RemotePlayerIdentity rem))
+                        {
+                            rem.SyncStateFromServer(sp.hp, sp.username, sp.team, sp.armor);
                         }
                     }
                 }
@@ -866,6 +939,12 @@ namespace GameClient.Networking
         {
             _scoreboardPlayers.Sort((a, b) =>
             {
+                if (_isTeamMode)
+                {
+                    int teamA = string.Equals(a.team, "Red", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                    int teamB = string.Equals(b.team, "Red", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                    if (teamA != teamB) return teamA.CompareTo(teamB);
+                }
                 int r = b.roundWins.CompareTo(a.roundWins);
                 if (r != 0) return r;
                 int s = b.score.CompareTo(a.score);
@@ -893,6 +972,17 @@ namespace GameClient.Networking
                 _statusMessage = string.Empty;
                 OnEconomyUpdated?.Invoke();
                 OnStateUpdated?.Invoke();
+            }
+        }
+
+        private void HandleEquipReceived(string userId, string weaponId)
+        {
+            if (matchSync == null || string.IsNullOrEmpty(userId) || string.IsNullOrEmpty(weaponId))
+                return;
+
+            if (matchSync.TryGetRemotePlayer(userId, out RemotePlayerIdentity remote))
+            {
+                remote.SetEquippedWeapon(weaponId);
             }
         }
 
@@ -936,7 +1026,14 @@ namespace GameClient.Networking
                 var ended = JsonUtility.FromJson<MatchEndedDto>(json);
                 if (ended != null)
                 {
+                    if (!string.IsNullOrEmpty(ended.gameMode)) gameMode = ended.gameMode;
+                    _isTeamMode = ended.isTeamMode || IsTeamModeName(gameMode);
                     _winnerUserId = ended.winnerId ?? string.Empty;
+                    _winningTeam = ended.winningTeam ?? string.Empty;
+                    if (ended.redRoundWins > 0 || ended.teamScores != null)
+                        _redRoundWins = ended.redRoundWins > 0 ? ended.redRoundWins : ended.teamScores.Red;
+                    if (ended.blueRoundWins > 0 || ended.teamScores != null)
+                        _blueRoundWins = ended.blueRoundWins > 0 ? ended.blueRoundWins : ended.teamScores.Blue;
                     _endReason = ended.endReason ?? string.Empty;
                     _finalScoreboard = ended.scoreboard;
                     _mmrSynced = ended.mmrSynced;
@@ -1298,10 +1395,18 @@ namespace GameClient.Networking
         }
 
         [Serializable]
+        public sealed class TeamScoresDto
+        {
+            public int Red;
+            public int Blue;
+        }
+
+        [Serializable]
         private sealed class StateSyncDto
         {
             public string phase;
             public string gameMode;
+            public bool isTeamMode;
             public string mapName;
             public int minPlayers;
             public int maxPlayers;
@@ -1315,6 +1420,9 @@ namespace GameClient.Networking
             public string lastRoundWinnerId;
             public string lastRoundWinnerName;
             public string lastRoundReason;
+            public int redRoundWins;
+            public int blueRoundWins;
+            public TeamScoresDto teamScores;
             public StatePlayerDto[] players;
         }
 
@@ -1360,8 +1468,13 @@ namespace GameClient.Networking
         {
             public string matchId;
             public string gameMode;
+            public bool isTeamMode;
             public string mapName;
             public string winnerId;
+            public string winningTeam;
+            public int redRoundWins;
+            public int blueRoundWins;
+            public TeamScoresDto teamScores;
             public string endReason;
             public EndedScoreRowDto[] scoreboard;
             public bool mmrSynced;

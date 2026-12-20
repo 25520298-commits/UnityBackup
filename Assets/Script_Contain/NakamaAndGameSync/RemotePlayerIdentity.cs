@@ -38,6 +38,9 @@ public class RemotePlayerIdentity : MonoBehaviour
     private GameObject _armorBgObject;
     private GameObject _hudContainer;
     private TacticalArmorVisual _armorVisual;
+    private string _currentWeaponId = string.Empty;
+    private Transform _weaponMount;
+    private WeaponInventory _cachedInventory;
 
     public string UserId => userId;
     public string Username => username;
@@ -157,6 +160,8 @@ public class RemotePlayerIdentity : MonoBehaviour
         if (_armorVisual != null)
             _armorVisual.SetArmorState(0, maxArmor, false);
 
+        SetEquippedWeapon("fn_five_seven");
+
         if (createOverheadHud)
             EnsureOverheadHud();
         RefreshOverheadHud();
@@ -229,7 +234,7 @@ public class RemotePlayerIdentity : MonoBehaviour
     /// <summary>
     /// Đồng bộ trạng thái định kỳ từ OP_STATE_SYNC mà không kích hoạt lại animation chết nhiều lần.
     /// </summary>
-    public void SyncStateFromServer(int hp, string updatedUsername = null, string updatedTeam = null, int armor = -1)
+    public void SyncStateFromServer(int hp, string updatedUsername = null, string updatedTeam = null, int armor = -1, string equippedWeapon = null)
     {
         CacheReferences();
 
@@ -237,6 +242,9 @@ public class RemotePlayerIdentity : MonoBehaviour
             username = updatedUsername;
         if (!string.IsNullOrWhiteSpace(updatedTeam))
             team = updatedTeam;
+
+        if (!string.IsNullOrWhiteSpace(equippedWeapon))
+            SetEquippedWeapon(equippedWeapon);
 
         currentHp = Mathf.Clamp(hp, 0, maxHp);
         if (armor >= 0)
@@ -273,6 +281,109 @@ public class RemotePlayerIdentity : MonoBehaviour
         {
             floatingWeapon.TriggerRecoil();
         }
+    }
+
+    public void SetEquippedWeapon(string weaponId)
+    {
+        if (string.IsNullOrWhiteSpace(weaponId))
+            return;
+
+        string normalized = NormalizeRemoteWeaponKey(weaponId);
+        if (string.IsNullOrEmpty(normalized) || string.Equals(_currentWeaponId, normalized, System.StringComparison.Ordinal))
+            return;
+
+        WeaponData weapon = ResolveRemoteWeaponData(normalized);
+        if (weapon == null || weapon.weaponPrefab == null)
+            return;
+
+        CacheReferences();
+        if (_weaponMount == null)
+        {
+            _weaponMount = floatingWeapon != null
+                ? floatingWeapon.transform
+                : transform.Find("WeaponPivot/FloatingWeaponMount");
+        }
+        if (_weaponMount == null)
+            return;
+
+        for (int i = _weaponMount.childCount - 1; i >= 0; i--)
+        {
+            Transform child = _weaponMount.GetChild(i);
+            if (child == null) continue;
+            child.SetParent(null);
+            Destroy(child.gameObject);
+        }
+
+        GameObject modelObj = Instantiate(weapon.weaponPrefab, _weaponMount, false);
+        modelObj.name = weapon.weaponPrefab.name;
+
+        Shooting[] strayShooters = modelObj.GetComponentsInChildren<Shooting>(true);
+        for (int i = 0; i < strayShooters.Length; i++) Destroy(strayShooters[i]);
+        Collider[] strayCols = modelObj.GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < strayCols.Length; i++)
+        {
+            if (strayCols[i] != null)
+            {
+                strayCols[i].enabled = false;
+                strayCols[i].isTrigger = true;
+                Destroy(strayCols[i]);
+            }
+        }
+        Rigidbody[] strayRbs = modelObj.GetComponentsInChildren<Rigidbody>(true);
+        for (int i = 0; i < strayRbs.Length; i++) Destroy(strayRbs[i]);
+
+        modelObj.transform.localPosition = weapon.localPositionOffset;
+        modelObj.transform.localRotation = Quaternion.Euler(weapon.localRotationOffset);
+        modelObj.transform.localScale = weapon.localScale;
+
+        if (weapon.overrideMaterial != null)
+        {
+            MeshRenderer[] mrs = modelObj.GetComponentsInChildren<MeshRenderer>(true);
+            for (int i = 0; i < mrs.Length; i++)
+                mrs[i].sharedMaterial = weapon.overrideMaterial;
+        }
+
+        if (floatingWeapon != null)
+        {
+            floatingWeapon.RefreshMagazineReference(modelObj.transform);
+            floatingWeapon.SetRecoilTuning(weapon.recoilKickBack, weapon.recoilKickUp);
+            floatingWeapon.ResetRecoil();
+        }
+
+        _currentWeaponId = normalized;
+    }
+
+    private static string NormalizeRemoteWeaponKey(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        string key = raw.Trim().ToLowerInvariant();
+        switch (key)
+        {
+            case "pistol": return "fn_five_seven";
+            case "smg":
+            case "mp5": return "hk_mp5";
+            case "rifle": return "ak47";
+            case "sniper": return "barrett_m82a1";
+            default: return key;
+        }
+    }
+
+    private WeaponData ResolveRemoteWeaponData(string normalizedId)
+    {
+        if (_cachedInventory == null)
+            _cachedInventory = FindFirstObjectByType<WeaponInventory>(FindObjectsInactive.Include);
+        if (_cachedInventory == null || _cachedInventory.availableWeapons == null)
+            return null;
+
+        for (int i = 0; i < _cachedInventory.availableWeapons.Count; i++)
+        {
+            WeaponData w = _cachedInventory.availableWeapons[i];
+            if (w == null) continue;
+            string wid = string.IsNullOrWhiteSpace(w.weaponId) ? string.Empty : w.weaponId.Trim().ToLowerInvariant();
+            if (string.Equals(wid, normalizedId, System.StringComparison.Ordinal))
+                return w;
+        }
+        return null;
     }
 
     private void EnterDeadState(Vector3 hitDirection)
@@ -450,10 +561,25 @@ public class RemotePlayerIdentity : MonoBehaviour
         if (_hudContainer != null)
             _hudContainer.SetActive(!isDead);
 
+        var bridge = GameClient.Networking.MatchGameplayBridge.ActiveInstance;
+        bool isTeamMode = bridge != null && bridge.IsTeamMode;
+        bool isTeammate = isTeamMode && bridge.IsTeammate(userId, team);
+
         if (_nameText != null)
         {
-            _nameText.text = username;
-            if (string.Equals(team, "Blue", System.StringComparison.OrdinalIgnoreCase))
+            if (isTeamMode && !string.IsNullOrEmpty(team) && !string.Equals(team, "Solo", System.StringComparison.OrdinalIgnoreCase))
+            {
+                string tag = isTeammate ? "ĐỒNG ĐỘI" : UITheme.TeamDisplayName(team);
+                _nameText.text = string.IsNullOrEmpty(tag) ? username : $"[{tag}] {username}";
+            }
+            else
+            {
+                _nameText.text = username;
+            }
+
+            if (isTeammate)
+                _nameText.color = UITheme.TeamGreenCanal;
+            else if (string.Equals(team, "Blue", System.StringComparison.OrdinalIgnoreCase))
                 _nameText.color = new Color(0.45f, 0.78f, 1f, 1f);
             else if (string.Equals(team, "Red", System.StringComparison.OrdinalIgnoreCase))
                 _nameText.color = new Color(1f, 0.52f, 0.48f, 1f);
@@ -473,6 +599,9 @@ public class RemotePlayerIdentity : MonoBehaviour
 
         if (_hpFillImage != null)
         {
+            _hpFillImage.color = isTeammate
+                ? UITheme.TeamGreenCanal
+                : new Color(0.92f, 0.28f, 0.25f, 1f);
             float ratio = maxHp > 0 ? Mathf.Clamp01((float)currentHp / maxHp) : 0f;
             _hpFillImage.fillAmount = ratio;
             _hpFillImage.rectTransform.anchorMax = new Vector2(ratio, 1f);

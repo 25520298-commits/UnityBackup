@@ -21,6 +21,8 @@ public class Bullet : MonoBehaviour
     public bool isVisualOnly = false;
     [HideInInspector]
     public HashSet<string> volleyReportedTargets;
+    [HideInInspector]
+    public int shotSeq;
 
     public bool HasHit { get; private set; }
     public static event Action<Vector3, bool, bool> OnBulletImpact;
@@ -140,6 +142,9 @@ public class Bullet : MonoBehaviour
                     {
                         if (remote.IsDead) continue;
 
+                        if (!isVisualOnly && IsFriendlyTeammate(remote))
+                            continue;
+
                         Vector3 impactPoint = hit.distance > 0f ? hit.point : transform.position;
                         if (isVisualOnly)
                         {
@@ -207,6 +212,7 @@ public class Bullet : MonoBehaviour
             if (remote != null)
             {
                 if (remote.IsDead) continue;
+                if (!isVisualOnly && IsFriendlyTeammate(remote)) continue;
                 bool isHead = col.name.IndexOf("HeadHitbox", StringComparison.OrdinalIgnoreCase) >= 0;
                 if ((bestEnemy == null && bestRemote == null) || (!bestIsHeadshot && isHead))
                 {
@@ -264,6 +270,13 @@ public class Bullet : MonoBehaviour
         Destroy(gameObject);
     }
 
+    private static bool IsFriendlyTeammate(RemotePlayerIdentity remote)
+    {
+        if (remote == null) return false;
+        MatchGameplayBridge bridge = MatchGameplayBridge.ActiveInstance;
+        return bridge != null && bridge.IsTeamMode && bridge.IsTeammate(remote.UserId, remote.Team);
+    }
+
     private void RegisterRemotePlayerImpact(RemotePlayerIdentity remote, Vector3 impactPoint, Vector3 dir, float finalDamage, bool isHeadshot)
     {
         HasHit = true;
@@ -277,7 +290,8 @@ public class Bullet : MonoBehaviour
                 remote.UserId,
                 Mathf.Max(1, Mathf.RoundToInt(finalDamage)),
                 isHeadshot,
-                string.IsNullOrEmpty(serverWeaponId) ? "rifle" : serverWeaponId);
+                string.IsNullOrEmpty(serverWeaponId) ? "rifle" : serverWeaponId,
+                shotSeq);
         }
 
         SpawnSurfaceSpark(impactPoint, -dir);

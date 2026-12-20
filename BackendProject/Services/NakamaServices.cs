@@ -1,5 +1,6 @@
 ﻿using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GameBackend.Configuration;
@@ -50,14 +51,27 @@ public sealed class NakamaService : INakamaService
             var basicCredentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_options.ServerKey}:"));
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicCredentials);
 
+            var customId = $"gb_{user.Id}";
+            var vars = new Dictionary<string, string>
+            {
+                ["game_backend_user_id"] = user.Id,
+                ["token_version"] = user.TokenVersion.ToString()
+            };
+
+            if (!string.IsNullOrWhiteSpace(_options.InternalSyncKey))
+            {
+                var authTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+                var msgBytes = Encoding.UTF8.GetBytes($"{customId}|{user.Id}|{authTs}");
+                var keyBytes = Encoding.UTF8.GetBytes(_options.InternalSyncKey);
+                var authSig = Convert.ToHexStringLower(HMACSHA256.HashData(keyBytes, msgBytes));
+                vars["backend_ts"] = authTs;
+                vars["backend_sig"] = authSig;
+            }
+
             var payload = JsonSerializer.Serialize(new
             {
-                id = $"gb_{user.Id}",
-                vars = new Dictionary<string, string>
-                {
-                    ["game_backend_user_id"] = user.Id,
-                    ["token_version"] = user.TokenVersion.ToString()
-                }
+                id = customId,
+                vars
             });
             request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 

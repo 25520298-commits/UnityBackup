@@ -35,6 +35,15 @@ public class MainMenuUI : MonoBehaviour
     [Tooltip("Thời gian chờ tối thiểu giữa 2 lần bấm tìm trận liên tiếp (giây).")]
     public float retryCooldownSeconds = 3f;
 
+    public enum MatchModeOption
+    {
+        Mode1v1 = 0,
+        Mode2v2 = 1,
+        ModePvE = 2
+    }
+
+    private const string PrefSelectedModeKey = "HarvestLeague_SelectedMode";
+
     private readonly List<Button> _menuActionButtons = new List<Button>();
     private NakamaManager _subscribedNakama;
     private bool _isMatchmaking;
@@ -42,8 +51,26 @@ public class MainMenuUI : MonoBehaviour
     private bool _isCancelling;
     private float _searchElapsedSeconds;
     private float _nextAllowedRetryTime;
+    private MatchModeOption _selectedMode = MatchModeOption.Mode1v1;
+    private string _activeQueueMode = "1v1";
     private int _targetMinPlayers = 2;
+    private int _targetMaxPlayers = 2;
     private int _lastDisplayedSecond = -1;
+
+    private Button _mode1v1Button;
+    private Button _mode2v2Button;
+    private Button _modePveButton;
+    private Image _mode1v1Bg;
+    private Image _mode2v2Bg;
+    private Image _modePveBg;
+    private TMP_Text _mode1v1Label;
+    private TMP_Text _mode2v2Label;
+    private TMP_Text _modePveLabel;
+    private TMP_Text _modeSummaryText;
+    private TMP_Text _playMatchButtonLabel;
+    private static Sprite _runtimePillSprite;
+
+    public MatchModeOption SelectedMode => _selectedMode;
 
     void Start()
     {
@@ -87,6 +114,8 @@ public class MainMenuUI : MonoBehaviour
         }
 
         BuildLeagueBrand();
+        LoadSavedModePreference();
+        BuildModeSelectorUI();
 
         // 3. Khởi tạo Matchmaking Overlay
         CacheBackgroundMenuButtons();
@@ -137,11 +166,269 @@ public class MainMenuUI : MonoBehaviour
         UnsubscribeNakamaEvents();
     }
 
+    // ==================== CHỌN CHẾ ĐỘ CHƠI (1v1 / 2v2 / PvE) ====================
+    public void SelectMode1v1() => SelectMode(MatchModeOption.Mode1v1);
+    public void SelectMode2v2() => SelectMode(MatchModeOption.Mode2v2);
+    public void SelectModePvE() => SelectMode(MatchModeOption.ModePvE);
+
+    public void SelectMode(MatchModeOption mode)
+    {
+        if (_isMatchmaking || _isLoadingMatch || _isCancelling)
+            return;
+
+        _selectedMode = mode;
+        PlayerPrefs.SetInt(PrefSelectedModeKey, (int)mode);
+        PlayerPrefs.Save();
+        RefreshModeSelectorVisuals();
+    }
+
+    private void LoadSavedModePreference()
+    {
+        int saved = PlayerPrefs.GetInt(PrefSelectedModeKey, (int)MatchModeOption.Mode1v1);
+        if (saved >= 0 && saved <= (int)MatchModeOption.ModePvE)
+            _selectedMode = (MatchModeOption)saved;
+        else
+            _selectedMode = MatchModeOption.Mode1v1;
+    }
+
+    private void BuildModeSelectorUI()
+    {
+        Transform menuContainer = FindMenuContainer();
+        if (menuContainer == null)
+            return;
+
+        // Điều chỉnh khoảng cách dọc gọn gàng để chèn thanh chọn chế độ ngay phía trên nút PLAY MATCH
+        SetChildY(menuContainer, "TitleText", 312f);
+        SetChildY(menuContainer, "PlayerBadge", 240f);
+        SetChildY(menuContainer, "PlayMatchButton", 58f);
+        SetChildY(menuContainer, "TestSceneButton", -12f);
+        SetChildY(menuContainer, "LeaderboardButton", -78f);
+        SetChildY(menuContainer, "SettingsButton", -144f);
+        SetChildY(menuContainer, "LogOutButton", -208f);
+        SetChildY(menuContainer, "ExitButton", -270f);
+
+        Transform playBtnTr = menuContainer.Find("PlayMatchButton");
+        if (playBtnTr != null)
+            _playMatchButtonLabel = playBtnTr.GetComponentInChildren<TMP_Text>(true);
+
+        Transform existing = menuContainer.Find("ModeSelectorGroup");
+        if (existing != null)
+            Destroy(existing.gameObject);
+
+        TMP_FontAsset menuFont = usernameText != null ? usernameText.font : null;
+        if (menuFont == null && _playMatchButtonLabel != null)
+            menuFont = _playMatchButtonLabel.font;
+
+        Sprite pillSprite = GetRuntimePillSprite();
+
+        var groupGo = new GameObject("ModeSelectorGroup", typeof(RectTransform));
+        groupGo.transform.SetParent(menuContainer, false);
+        var groupRt = groupGo.GetComponent<RectTransform>();
+        groupRt.anchorMin = new Vector2(0.5f, 0.5f);
+        groupRt.anchorMax = new Vector2(0.5f, 0.5f);
+        groupRt.pivot = new Vector2(0.5f, 0.5f);
+        groupRt.anchoredPosition = new Vector2(0f, 152f);
+        groupRt.sizeDelta = new Vector2(480f, 82f);
+
+        // Nền glass mờ bao quanh 3 tab chế độ
+        var barBgGo = new GameObject("SelectorGlassBar", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        barBgGo.transform.SetParent(groupRt, false);
+        var barBgRt = barBgGo.GetComponent<RectTransform>();
+        barBgRt.anchorMin = new Vector2(0.5f, 1f);
+        barBgRt.anchorMax = new Vector2(0.5f, 1f);
+        barBgRt.pivot = new Vector2(0.5f, 1f);
+        barBgRt.anchoredPosition = Vector2.zero;
+        barBgRt.sizeDelta = new Vector2(480f, 50f);
+        var barBgImg = barBgGo.GetComponent<Image>();
+        barBgImg.sprite = pillSprite;
+        barBgImg.type = Image.Type.Sliced;
+        barBgImg.color = new Color(0.07f, 0.04f, 0.03f, 0.52f);
+        barBgImg.raycastTarget = false;
+
+        _mode1v1Button = CreateModePill(barBgRt, "Mode1v1Pill", "1v1", -156f, pillSprite, menuFont, out _mode1v1Bg, out _mode1v1Label);
+        _mode2v2Button = CreateModePill(barBgRt, "Mode2v2Pill", "2v2", 0f, pillSprite, menuFont, out _mode2v2Bg, out _mode2v2Label);
+        _modePveButton = CreateModePill(barBgRt, "ModePvEPill", "PvE", 156f, pillSprite, menuFont, out _modePveBg, out _modePveLabel);
+
+        _mode1v1Button.onClick.AddListener(SelectMode1v1);
+        _mode2v2Button.onClick.AddListener(SelectMode2v2);
+        _modePveButton.onClick.AddListener(SelectModePvE);
+
+        // Dòng mô tả chế độ đang chọn ngay bên dưới 3 nút
+        _modeSummaryText = UITheme.CreateRuntimeLabel(
+            groupRt,
+            "ModeSummaryText",
+            new Vector2(0.5f, 0f),
+            new Vector2(0f, 12f),
+            new Vector2(520f, 24f),
+            15f,
+            UITheme.TextCream,
+            menuFont,
+            FontStyles.Normal);
+        _modeSummaryText.richText = true;
+
+        RefreshModeSelectorVisuals();
+    }
+
+    private static Button CreateModePill(
+        RectTransform parent,
+        string name,
+        string label,
+        float posX,
+        Sprite sprite,
+        TMP_FontAsset font,
+        out Image bgImg,
+        out TMP_Text labelTmp)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+        go.transform.SetParent(parent, false);
+        var rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 0.5f);
+        rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = new Vector2(posX, 0f);
+        rt.sizeDelta = new Vector2(148f, 40f);
+
+        bgImg = go.GetComponent<Image>();
+        bgImg.sprite = sprite;
+        bgImg.type = Image.Type.Sliced;
+        bgImg.color = new Color(1f, 1f, 1f, 0.14f);
+
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = bgImg;
+        var colors = btn.colors;
+        colors.normalColor = Color.white;
+        colors.highlightedColor = new Color(1f, 0.96f, 0.92f, 1f);
+        colors.pressedColor = new Color(0.88f, 0.80f, 0.76f, 1f);
+        colors.disabledColor = new Color(0.75f, 0.75f, 0.75f, 0.5f);
+        btn.colors = colors;
+
+        var lblGo = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        lblGo.transform.SetParent(rt, false);
+        var lblRt = lblGo.GetComponent<RectTransform>();
+        lblRt.anchorMin = Vector2.zero;
+        lblRt.anchorMax = Vector2.one;
+        lblRt.offsetMin = Vector2.zero;
+        lblRt.offsetMax = Vector2.zero;
+
+        labelTmp = lblGo.GetComponent<TextMeshProUGUI>();
+        if (font != null) labelTmp.font = font;
+        labelTmp.text = label;
+        labelTmp.fontSize = 18f;
+        labelTmp.fontStyle = FontStyles.Bold;
+        labelTmp.alignment = TextAlignmentOptions.Center;
+        labelTmp.color = Color.white;
+        labelTmp.raycastTarget = false;
+
+        return btn;
+    }
+
+    private void RefreshModeSelectorVisuals()
+    {
+        Color activeBg = new Color(0.965f, 0.580f, 0.463f, 0.95f);
+        Color inactiveBg = new Color(1f, 1f, 1f, 0.10f);
+        Color activeTxt = new Color(0.11f, 0.06f, 0.05f, 1f);
+        Color inactiveTxt = new Color(1f, 0.95f, 0.90f, 0.88f);
+
+        ApplyPillVisual(_mode1v1Bg, _mode1v1Label, _selectedMode == MatchModeOption.Mode1v1, activeBg, inactiveBg, activeTxt, inactiveTxt);
+        ApplyPillVisual(_mode2v2Bg, _mode2v2Label, _selectedMode == MatchModeOption.Mode2v2, activeBg, inactiveBg, activeTxt, inactiveTxt);
+        ApplyPillVisual(_modePveBg, _modePveLabel, _selectedMode == MatchModeOption.ModePvE, activeBg, inactiveBg, activeTxt, inactiveTxt);
+
+        if (_modeSummaryText != null)
+        {
+            switch (_selectedMode)
+            {
+                case MatchModeOption.Mode2v2:
+                    _modeSummaryText.text = "<color=#F69476><b>2v2 ĐẤU ĐỘI</b></color> · 4 người chơi · Đất Đỏ vs Kênh Xanh (FT5)";
+                    break;
+                case MatchModeOption.ModePvE:
+                    _modeSummaryText.text = "<color=#61D2C6><b>PvE PHÒNG TẬP</b></color> · Đấu Bot AI · Luyện ngắm & thử vũ khí";
+                    break;
+                default:
+                    _modeSummaryText.text = "<color=#FFC85A><b>1v1 ĐẤU ĐƠN</b></color> · 2 người chơi · Thắng 5 round (Map ngẫu nhiên)";
+                    break;
+            }
+        }
+
+        if (_playMatchButtonLabel != null)
+        {
+            switch (_selectedMode)
+            {
+                case MatchModeOption.Mode2v2:
+                    _playMatchButtonLabel.text = "PLAY 2V2 MATCH";
+                    break;
+                case MatchModeOption.ModePvE:
+                    _playMatchButtonLabel.text = "PLAY PvE TRAINING";
+                    break;
+                default:
+                    _playMatchButtonLabel.text = "PLAY 1V1 MATCH";
+                    break;
+            }
+        }
+    }
+
+    private static void ApplyPillVisual(Image bg, TMP_Text lbl, bool selected, Color activeBg, Color inactiveBg, Color activeTxt, Color inactiveTxt)
+    {
+        if (bg != null) bg.color = selected ? activeBg : inactiveBg;
+        if (lbl != null) lbl.color = selected ? activeTxt : inactiveTxt;
+    }
+
+    private Transform FindMenuContainer()
+    {
+        Canvas canvas = usernameText != null ? usernameText.GetComponentInParent<Canvas>() : FindFirstObjectByType<Canvas>();
+        if (canvas == null) return null;
+        canvas = canvas.rootCanvas;
+        Transform mc = canvas.transform.Find("MenuContainer");
+        return mc != null ? mc : canvas.transform;
+    }
+
+    private static void SetChildY(Transform parent, string childName, float newY)
+    {
+        Transform tr = parent.Find(childName);
+        if (tr == null) return;
+        if (tr is RectTransform rt)
+        {
+            Vector2 p = rt.anchoredPosition;
+            p.y = newY;
+            rt.anchoredPosition = p;
+        }
+    }
+
+    private static Sprite GetRuntimePillSprite()
+    {
+        if (_runtimePillSprite != null) return _runtimePillSprite;
+        const int sz = 32;
+        const int r = 12;
+        var tex = new Texture2D(sz, sz, TextureFormat.RGBA32, false);
+        tex.wrapMode = TextureWrapMode.Clamp;
+        var pixels = new Color32[sz * sz];
+        for (int y = 0; y < sz; y++)
+        {
+            for (int x = 0; x < sz; x++)
+            {
+                float dx = x < r ? (r - x) : (x >= sz - r ? (x - (sz - r - 1)) : 0f);
+                float dy = y < r ? (r - y) : (y >= sz - r ? (y - (sz - r - 1)) : 0f);
+                float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                float a = Mathf.Clamp01(r - dist + 0.5f);
+                pixels[y * sz + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply();
+        _runtimePillSprite = Sprite.Create(tex, new Rect(0, 0, sz, sz), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(r, r, r, r));
+        return _runtimePillSprite;
+    }
+
     // ==================== NÚT CHƠI GAME ====================
     public void OnPlayMatchClicked()
     {
         if (_isMatchmaking || _isLoadingMatch || _isCancelling)
             return;
+
+        if (_selectedMode == MatchModeOption.ModePvE)
+        {
+            OnPlayGameClicked();
+            return;
+        }
 
         if (Time.realtimeSinceStartup < _nextAllowedRetryTime)
         {
@@ -161,7 +448,14 @@ public class MainMenuUI : MonoBehaviour
             Debug.LogWarning("[MainMenuUI] matchmakingPanel chưa được gán trong MainMenuUI.unity! Hãy chạy menu Tools/UI/Apply MainMenuUI Theme Only.");
         }
 
-        _ = StartMatchmakingAsync(2);
+        if (_selectedMode == MatchModeOption.Mode2v2)
+        {
+            _ = StartMatchmakingAsync("2v2", 4, 4);
+        }
+        else
+        {
+            _ = StartMatchmakingAsync("1v1", 2, 2);
+        }
     }
 
     public void OnPlayGameClicked()
@@ -254,25 +548,35 @@ public class MainMenuUI : MonoBehaviour
             _isMatchmaking = false;
         }
 
-        await StartMatchmakingAsync(1);
+        await StartMatchmakingAsync(_activeQueueMode, 1, _targetMaxPlayers);
     }
 
-    private async Task StartMatchmakingAsync(int minPlayers)
+    private Task StartMatchmakingAsync(int minPlayers)
     {
-        _targetMinPlayers = Mathf.Max(1, minPlayers);
+        string mode = _selectedMode == MatchModeOption.Mode2v2 ? "2v2" : "1v1";
+        int maxP = _selectedMode == MatchModeOption.Mode2v2 ? 4 : 2;
+        return StartMatchmakingAsync(mode, minPlayers, maxP);
+    }
+
+    private async Task StartMatchmakingAsync(string queueMode, int minPlayers, int maxPlayers)
+    {
+        _activeQueueMode = string.IsNullOrWhiteSpace(queueMode) ? "1v1" : queueMode.Trim();
+        _targetMaxPlayers = Mathf.Clamp(maxPlayers > 0 ? maxPlayers : (string.Equals(_activeQueueMode, "2v2", StringComparison.OrdinalIgnoreCase) ? 4 : 2), 2, 16);
+        _targetMinPlayers = Mathf.Clamp(minPlayers, 1, _targetMaxPlayers);
         _isMatchmaking = true;
         _isLoadingMatch = false;
         _searchElapsedSeconds = 0f;
         _lastDisplayedSecond = -1;
 
+        string modeLabel = UITheme.ModeDisplayName(_activeQueueMode);
         ShowMatchmakingPanel(true);
         SetMenuButtonsInteractable(false);
         SetPopupButtonsInteractable(true);
         UpdateTimerLabel(0);
         UpdatePlayersLabel(0, _targetMinPlayers);
         SetStatusText(_targetMinPlayers <= 1
-            ? "Đang tạo trận chơi thử (map ngẫu nhiên)..."
-            : "Đang tìm người chơi (map ngẫu nhiên)...");
+            ? $"Đang tạo phòng chơi thử {modeLabel} (map ngẫu nhiên)..."
+            : $"Đang tìm trận {modeLabel} ({_targetMinPlayers} người chơi)...");
 
         GameAudioManager.EnsureInstance().PlayMatchmakingStart();
 
@@ -320,10 +624,10 @@ public class MainMenuUI : MonoBehaviour
 
             SubscribeNakamaEvents(manager);
             SetStatusText(_targetMinPlayers <= 1
-                ? "Joining Solo Test (Random Map)..."
-                : "Searching for players (Random Map)...");
+                ? $"Đang vào chơi thử {modeLabel} (Map ngẫu nhiên)..."
+                : $"Đang ghép trận {modeLabel} (Map ngẫu nhiên)...");
 
-            IMatch joined = await manager.FindAndJoinMatchAsync("deathmatch", "Random", _targetMinPlayers);
+            IMatch joined = await manager.FindAndJoinMatchAsync(_activeQueueMode, "Random", _targetMinPlayers, _targetMaxPlayers);
             if (!_isMatchmaking) return;
 
             if (joined == null)
@@ -523,6 +827,7 @@ public class MainMenuUI : MonoBehaviour
         UpdatePlayersLabel(onlineCount, minReq);
 
         string resolvedMap = ResolvePlayableMapScene(sync.mapName);
+        string modeLabel = UITheme.ModeDisplayName(!string.IsNullOrWhiteSpace(sync.gameMode) ? sync.gameMode : _activeQueueMode);
 
         if (string.Equals(sync.phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(sync.phase, "RoundEnd", StringComparison.OrdinalIgnoreCase) ||
@@ -532,14 +837,14 @@ public class MainMenuUI : MonoBehaviour
             _isLoadingMatch = true;
             _isMatchmaking = false;
             SetPopupButtonsInteractable(false);
-            SetStatusText(BuildMapCard(resolvedMap, $"ĐÃ TÌM THẤY TRẬN! Đang tải {FormatMapDisplayName(resolvedMap)}..."));
+            SetStatusText(BuildMapCard(resolvedMap, $"ĐÃ TÌM THẤY TRẬN {modeLabel.ToUpperInvariant()}! Đang tải {FormatMapDisplayName(resolvedMap)}..."));
             UnsubscribeNakamaEvents();
             GameAudioManager.EnsureInstance().PlayMatchFound();
             StartCoroutine(LoadMatchAfterSoundRoutine(resolvedMap));
         }
         else
         {
-            SetStatusText(BuildMapCard(resolvedMap, $"Đang tìm người chơi · {FormatMapDisplayName(resolvedMap)}"));
+            SetStatusText(BuildMapCard(resolvedMap, $"Đang ghép {modeLabel} · {FormatMapDisplayName(resolvedMap)}"));
         }
     }
 
@@ -655,7 +960,7 @@ public class MainMenuUI : MonoBehaviour
     private void UpdatePlayersLabel(int currentCount, int requiredCount)
     {
         if (matchmakingPlayersText != null)
-            matchmakingPlayersText.text = $"{currentCount} / {requiredCount} người chơi";
+            matchmakingPlayersText.text = $"{currentCount} / {requiredCount} người chơi ({_activeQueueMode.ToUpperInvariant()})";
     }
 
     // ==================== NÚT ĐĂNG XUẤT ====================
@@ -711,6 +1016,7 @@ public class MainMenuUI : MonoBehaviour
     private sealed class MatchmakingStateSyncDto
     {
         public string phase;
+        public string gameMode;
         public string mapName;
         public int minPlayers;
         public int maxPlayers;

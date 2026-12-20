@@ -19,6 +19,74 @@ end
 local GAME_BACKEND_URL = get_env_or_default("GAME_BACKEND_URL", "http://host.docker.internal:5259")
 local INTERNAL_SYNC_KEY = get_env_or_default("INTERNAL_SYNC_KEY", "")
 
+local function hmac_sha256_hex(input, key)
+    local raw = nk.hmac_sha256_hash(input, key)
+    return (string.gsub(raw, ".", function(c)
+        return string.format("%02x", string.byte(c))
+    end))
+end
+
+-- Startup self-test: verify Nakama HMAC-SHA256 hex output (64 lowercase hex chars)
+assert(
+    hmac_sha256_hex("The quick brown fox jumps over the lazy dog", "key")
+        == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+    "HMAC-SHA256 self-test failed"
+)
+
+local function constant_time_equals(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then
+        return false
+    end
+    local diff = 0
+    for i = 1, #a do
+        local ba = string.byte(a, i)
+        local bb = string.byte(b, i)
+        if ba ~= bb then
+            diff = diff + 1
+        end
+    end
+    return diff == 0
+end
+
+local function before_block_direct_auth(context, payload)
+    error("Direct client authentication is disabled. Please sign in via GameBackend.")
+end
+
+local function before_authenticate_custom_verify_backend(context, payload)
+    local env = (type(context) == "table" and type(context.env) == "table") and context.env or {}
+    local sync_key = (type(env.INTERNAL_SYNC_KEY) == "string" and env.INTERNAL_SYNC_KEY ~= "")
+        and env.INTERNAL_SYNC_KEY or INTERNAL_SYNC_KEY
+
+    if sync_key == "" then
+        error("Server misconfigured: missing INTERNAL_SYNC_KEY")
+    end
+
+    if type(payload) ~= "table" or type(payload.account) ~= "table" then
+        error("Forbidden: invalid AuthenticateCustom payload")
+    end
+
+    local custom_id = tostring(payload.account.id or "")
+    local vars = type(payload.account.vars) == "table" and payload.account.vars or {}
+    local backend_uid = tostring(vars.game_backend_user_id or "")
+    local ts_str = tostring(vars.backend_ts or "")
+    local ts = tonumber(ts_str)
+    local sig = tostring(vars.backend_sig or "")
+
+    if string.sub(custom_id, 1, 3) ~= "gb_" or ts == nil or math.abs(os.time() - ts) > 300 then
+        error("Forbidden: AuthenticateCustom requires valid GameBackend signature")
+    end
+
+    local expected_sig = hmac_sha256_hex(string.format("%s|%s|%s", custom_id, backend_uid, ts_str), sync_key)
+    if not constant_time_equals(sig, expected_sig) then
+        error("Forbidden: AuthenticateCustom requires valid GameBackend signature")
+    end
+
+    -- Strip signature fields before Nakama embeds vars into session JWT
+    vars.backend_sig = nil
+    vars.backend_ts = nil
+    return payload
+end
+
 -- Hàm lấy IP chuẩn của client từ context (hỗ trợ lọc trường hợp chuỗi IP qua proxy)
 local function extract_client_ip(context)
     if type(context) ~= "table" then
@@ -413,28 +481,100 @@ end
 -- 6. Client -> Nakama: Tìm phòng fps_match phù hợp hoặc tạo phòng mới
 -- ============================================================================
 local ALLOWED_MODES = {
+    ["1v1"] = "1v1",
+    ["2v2"] = "2v2",
     deathmatch = "deathmatch",
-    FFA = "FFA",
-    TDM = "TDM",
-    Ranked = "Ranked"
+    ffa = "FFA",
+    tdm = "TDM",
+    ranked = "Ranked"
+}
+
+local MODE_LIMITS = {
+    ["1v1"] = { default_min = 2, max_players = 2, fixed_max = true },
+    ["2v2"] = { default_min = 4, max_players = 4, fixed_max = true },
+    deathmatch = { default_min = 2, max_players = 16, fixed_max = false },
+    FFA = { default_min = 2, max_players = 16, fixed_max = false },
+    TDM = { default_min = 4, max_players = 16, fixed_max = false },
+    Ranked = { default_min = 2, max_players = 2, fixed_max = false }
 }
 
 local function sanitize_game_mode(raw)
     if type(raw) ~= "string" or raw == "" then
-        return "deathmatch"
+        return "1v1"
     end
-    return ALLOWED_MODES[raw] or "deathmatch"
+    local lower = string.lower((raw:gsub("^%s+", ""):gsub("%s+$", "")))
+    return ALLOWED_MODES[lower] or "1v1"
+end
+
+local PVP_MAP_POOL = { "Map1", "Map_DesertArena" }
+local _random_seeded = false
+
+local function pick_random_pvp_map()
+    if not _random_seeded then
+        math.randomseed(os.time())
+        math.random()
+        _random_seeded = true
+    end
+    return PVP_MAP_POOL[math.random(1, #PVP_MAP_POOL)]
+end
+
+local function extract_map_from_label(lbl, fallback_map)
+    if type(lbl) == "string" and lbl ~= "" then
+        local ok, decoded = pcall(nk.json_decode, lbl)
+        if ok and type(decoded) == "table" and type(decoded.map) == "string" and decoded.map ~= "" then
+            return decoded.map
+        end
+    end
+    return fallback_map
 end
 
 local function sanitize_map_name(raw)
     if type(raw) ~= "string" or raw == "" then
-        return "Map1"
+        return "Random"
+    end
+    local lower = string.lower(raw)
+    if lower == "random" or lower == "any" then
+        return "Random"
     end
     local clean = string.match(raw, "^([%w_%-]+)$")
     if clean == nil or #clean > 32 then
-        return "Map1"
+        return "Random"
     end
     return clean
+end
+
+local MATCH_RPC_COOLDOWN_SEC = 3
+local MAX_CONCURRENT_MATCHES = 30
+local RATE_LIMIT_COLLECTION = "rate_limit"
+
+local function enforce_match_rpc_rate_limit(user_id)
+    local now = os.time()
+    local ok_read, records = pcall(nk.storage_read, {
+        {
+            collection = RATE_LIMIT_COLLECTION,
+            key = "find_match",
+            user_id = user_id
+        }
+    })
+    if ok_read and type(records) == "table" and #records > 0 and type(records[1].value) == "table" then
+        local last_ts = tonumber(records[1].value.lastRequestUnix) or 0
+        local elapsed = now - last_ts
+        if elapsed < MATCH_RPC_COOLDOWN_SEC then
+            local wait_sec = MATCH_RPC_COOLDOWN_SEC - elapsed
+            error(string.format("Rate limited: vui lòng đợi %ds trước khi tìm trận lại", wait_sec))
+        end
+    end
+
+    pcall(nk.storage_write, {
+        {
+            collection = RATE_LIMIT_COLLECTION,
+            key = "find_match",
+            user_id = user_id,
+            value = { lastRequestUnix = now },
+            permission_read = 0,
+            permission_write = 0
+        }
+    })
 end
 
 local function rpc_find_or_create_fps_match(context, payload)
@@ -442,52 +582,98 @@ local function rpc_find_or_create_fps_match(context, payload)
         error("Unauthorized: missing user_id")
     end
 
+    enforce_match_rpc_rate_limit(context.user_id)
+
     local data = decode_payload(payload)
     local game_mode = sanitize_game_mode(data.mode or data.gameMode)
-    local map_name = sanitize_map_name(data.mapName)
-    local max_players = tonumber(data.maxPlayers) or 16
+    local requested_map = sanitize_map_name(data.mapName)
+    local wants_random = (requested_map == "Random")
+
+    local cfg = MODE_LIMITS[game_mode] or { default_min = 2, max_players = 16, fixed_max = false }
+    local max_players = cfg.fixed_max and cfg.max_players or (tonumber(data.maxPlayers) or cfg.max_players)
     if max_players < 2 then max_players = 2 end
     if max_players > 16 then max_players = 16 end
 
-    local default_min = (game_mode == "TDM") and 2 or 1
-    local min_players = tonumber(data.minPlayers) or default_min
+    local requested_min = tonumber(data.minPlayers)
+    local min_players
+    if requested_min == 1 then
+        -- Cho phép Solo Test (1P) trên bất kỳ mode nào (1v1 / 2v2 / deathmatch)
+        min_players = 1
+    elseif cfg.fixed_max then
+        min_players = cfg.default_min
+    else
+        min_players = requested_min or cfg.default_min
+    end
     if min_players < 1 then min_players = 1 end
     if min_players > max_players then min_players = max_players end
 
-    local query = string.format("+label.open:T +label.mode:%s", game_mode)
-    local matches = nk.match_list(10, true, nil, 0, max_players - 1, query)
-    if type(matches) == "table" and #matches > 0 then
-        -- Ưu tiên phòng trùng đúng mapName nếu có
-        for _, m in ipairs(matches) do
-            if type(m.label) == "string" and string.find(m.label, string.format('"map":"%s"', map_name), 1, true) ~= nil then
+    if min_players >= 2 then
+        local query = string.format("+label.open:T +label.mode:%s", game_mode)
+        local matches = nk.match_list(10, true, nil, 1, max_players - 1, query)
+        if type(matches) == "table" and #matches > 0 then
+            -- Không ghép chung vào phòng Solo Test (minPlayers = 1) hoặc phòng khác sức chứa; trả đúng map thực tế
+            local fallback_match = nil
+            for _, m in ipairs(matches) do
+                local lbl = type(m.label) == "string" and m.label or ""
+                local ok_lbl, dec_lbl = pcall(nk.json_decode, lbl)
+                local lbl_min = (ok_lbl and type(dec_lbl) == "table") and tonumber(dec_lbl.minPlayers) or 2
+                local lbl_max = (ok_lbl and type(dec_lbl) == "table") and tonumber(dec_lbl.maxPlayers) or max_players
+                if lbl_min ~= 1 and lbl_max == max_players then
+                    local actual_map = extract_map_from_label(lbl, "Map1")
+                    if wants_random or actual_map == requested_map then
+                        return nk.json_encode({
+                            matchId = m.match_id,
+                            mode = game_mode,
+                            gameMode = game_mode,
+                            mapName = actual_map,
+                            minPlayers = min_players,
+                            maxPlayers = max_players
+                        })
+                    end
+                    if fallback_match == nil then
+                        fallback_match = { match = m, map = actual_map }
+                    end
+                end
+            end
+
+            if fallback_match ~= nil then
                 return nk.json_encode({
-                    matchId = m.match_id,
+                    matchId = fallback_match.match.match_id,
                     mode = game_mode,
                     gameMode = game_mode,
-                    mapName = map_name
+                    mapName = fallback_match.map,
+                    minPlayers = min_players,
+                    maxPlayers = max_players
                 })
             end
         end
-        return nk.json_encode({
-            matchId = matches[1].match_id,
-            mode = game_mode,
-            gameMode = game_mode,
-            mapName = map_name
-        })
     end
+
+    -- Giới hạn tổng số phòng đang hoạt động để bảo vệ CPU/RAM server
+    local active_matches = nk.match_list(MAX_CONCURRENT_MATCHES, true, nil, 0, 16, nil)
+    if type(active_matches) == "table" and #active_matches >= MAX_CONCURRENT_MATCHES then
+        error("Server đang đạt giới hạn phòng đấu đồng thời, vui lòng thử lại sau ít giây")
+    end
+
+    local chosen_map = wants_random and pick_random_pvp_map() or requested_map
 
     local new_match_id = nk.match_create("fps_match", {
         mode = game_mode,
         gameMode = game_mode,
-        mapName = map_name,
+        mapName = chosen_map,
         maxPlayers = max_players,
         minPlayers = min_players
     })
+    nk.logger_info(string.format("Created fps_match %s -> mode=%s, map=%s, minPlayers=%d",
+        tostring(new_match_id), game_mode, chosen_map, min_players))
+
     return nk.json_encode({
         matchId = new_match_id,
         mode = game_mode,
         gameMode = game_mode,
-        mapName = map_name
+        mapName = chosen_map,
+        minPlayers = min_players,
+        maxPlayers = max_players
     })
 end
 
@@ -499,6 +685,15 @@ nk.register_rpc(rpc_retry_pending_match_results, "retry_pending_match_results")
 nk.register_rpc(rpc_get_loadout, "get_loadout")
 nk.register_rpc(rpc_find_or_create_fps_match, "find_or_create_fps_match")
 nk.register_rpc(rpc_find_or_create_fps_match, "find_or_create_match")
+
+-- Đăng ký Before Hook chặn client đăng nhập trực tiếp Nakama bằng ServerKey
+nk.register_req_before(before_block_direct_auth, "AuthenticateDevice")
+nk.register_req_before(before_block_direct_auth, "AuthenticateEmail")
+nk.register_req_before(before_block_direct_auth, "AuthenticateGoogle")
+nk.register_req_before(before_block_direct_auth, "AuthenticateApple")
+nk.register_req_before(before_block_direct_auth, "AuthenticateFacebook")
+nk.register_req_before(before_block_direct_auth, "AuthenticateSteam")
+nk.register_req_before(before_authenticate_custom_verify_backend, "AuthenticateCustom")
 
 -- Đăng ký After Hook bắt IP khi đăng nhập
 nk.register_req_after(after_authenticate_capture_ip, "AuthenticateEmail")

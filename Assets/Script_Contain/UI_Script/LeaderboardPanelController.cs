@@ -37,7 +37,7 @@ public class LeaderboardPanelController : MonoBehaviour
     private static readonly Color ColCoralText = new Color(0.965f, 0.580f, 0.463f, 1f);
     private static readonly Color ColTextPrimary = Color.white;
 
-    private string _currentMode = "deathmatch";
+    private string _currentMode = "1v1";
     private Coroutine _fetchRoutine;
 
     public bool IsOpen => panelRoot != null && panelRoot.activeSelf;
@@ -45,6 +45,7 @@ public class LeaderboardPanelController : MonoBehaviour
     private void Awake()
     {
         WireButtons();
+        UpdateTabLabels();
         if (rowTemplate != null)
             rowTemplate.SetActive(false);
     }
@@ -52,6 +53,7 @@ public class LeaderboardPanelController : MonoBehaviour
     private void OnEnable()
     {
         WireButtons();
+        UpdateTabLabels();
         UpdateTabVisuals();
     }
 
@@ -94,7 +96,7 @@ public class LeaderboardPanelController : MonoBehaviour
 
     public void SelectMode(string mode)
     {
-        string next = string.IsNullOrWhiteSpace(mode) ? "deathmatch" : mode.Trim();
+        string next = string.IsNullOrWhiteSpace(mode) ? "1v1" : mode.Trim();
         if (string.Equals(_currentMode, next, StringComparison.OrdinalIgnoreCase) && _fetchRoutine != null)
             return;
 
@@ -139,8 +141,22 @@ public class LeaderboardPanelController : MonoBehaviour
         }
     }
 
-    private void HandleSelectDeathmatch() => SelectMode("deathmatch");
-    private void HandleSelectTdm() => SelectMode("TDM");
+    private void HandleSelectDeathmatch() => SelectMode("1v1");
+    private void HandleSelectTdm() => SelectMode("2v2");
+
+    private void UpdateTabLabels()
+    {
+        if (deathmatchTabButton != null)
+        {
+            TMP_Text dmLabel = deathmatchTabButton.GetComponentInChildren<TMP_Text>(true);
+            if (dmLabel != null) dmLabel.text = "1V1";
+        }
+        if (tdmTabButton != null)
+        {
+            TMP_Text tdmLabel = tdmTabButton.GetComponentInChildren<TMP_Text>(true);
+            if (tdmLabel != null) tdmLabel.text = "2V2";
+        }
+    }
 
     private void StopActiveFetch()
     {
@@ -153,11 +169,12 @@ public class LeaderboardPanelController : MonoBehaviour
 
     private void UpdateTabVisuals()
     {
-        bool isDm = string.Equals(_currentMode, "deathmatch", StringComparison.OrdinalIgnoreCase);
+        bool is1v1 = string.Equals(_currentMode, "1v1", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(_currentMode, "deathmatch", StringComparison.OrdinalIgnoreCase);
         if (deathmatchTabBg != null)
-            deathmatchTabBg.color = isDm ? ColTabActive : ColTabInactive;
+            deathmatchTabBg.color = is1v1 ? ColTabActive : ColTabInactive;
         if (tdmTabBg != null)
-            tdmTabBg.color = isDm ? ColTabInactive : ColTabActive;
+            tdmTabBg.color = is1v1 ? ColTabInactive : ColTabActive;
     }
 
     private IEnumerator FetchLeaderboardRoutine(string mode)
@@ -219,9 +236,11 @@ public class LeaderboardPanelController : MonoBehaviour
             if (seasonSubtitleText != null)
             {
                 string sName = string.IsNullOrWhiteSpace(data.seasonName) ? "Season 1" : data.seasonName;
-                string qLabel = string.Equals(mode, "TDM", StringComparison.OrdinalIgnoreCase)
-                    ? "TEAM DEATHMATCH"
-                    : "DEATHMATCH";
+                string qLabel = string.Equals(mode, "2v2", StringComparison.OrdinalIgnoreCase)
+                    ? "2V2 ĐẤU ĐỘI"
+                    : (string.Equals(mode, "TDM", StringComparison.OrdinalIgnoreCase)
+                        ? "TEAM DEATHMATCH"
+                        : "1V1 ĐẤU ĐƠN");
                 seasonSubtitleText.text = $"{sName.ToUpperInvariant()} • {qLabel} • TOP 20";
             }
 

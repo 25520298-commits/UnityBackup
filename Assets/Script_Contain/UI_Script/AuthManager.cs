@@ -28,6 +28,7 @@ public class AuthManager : MonoBehaviour
         if (Instance != null && Instance != this) { Destroy(gameObject); return; }
         Instance = this;
         DontDestroyOnLoad(gameObject);
+        backendUrl = ServerConfigLoader.ApplyToAuthUrl(backendUrl);
     }
 
     // ==================== 1. ĐĂNG NHẬP ====================

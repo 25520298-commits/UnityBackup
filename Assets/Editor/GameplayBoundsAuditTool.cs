@@ -58,17 +58,49 @@ namespace Isometric.EditorTools
                 }
             }
 
-            // 2. Kiểm tra Spawn Points (chạm sàn + nằm trong playableBounds + không lồng tường)
+            // 2. Kiểm tra Spawn Points (chạm sàn + nằm trong playableBounds + đủ Red/Blue cho 2v2)
             SpawnPointMarker[] markers = UnityEngine.Object.FindObjectsByType<SpawnPointMarker>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             GetHit localGetHit = UnityEngine.Object.FindFirstObjectByType<GetHit>();
             int checkedSpawns = 0;
+            var redSpawns = new List<Vector3>();
+            var blueSpawns = new List<Vector3>();
+            int soloSpawns = 0;
 
             for (int i = 0; i < markers.Length; i++)
             {
                 SpawnPointMarker m = markers[i];
                 if (m == null) continue;
                 checkedSpawns++;
+                if (m.team == SpawnPointMarker.SpawnTeam.Red) redSpawns.Add(m.transform.position);
+                else if (m.team == SpawnPointMarker.SpawnTeam.Blue) blueSpawns.Add(m.transform.position);
+                else soloSpawns++;
                 ValidateSingleSpawnPoint(m.name, m.transform.position, safety, sb, ref errorCount, ref warnCount);
+            }
+
+            if (UnityEngine.Object.FindFirstObjectByType<MatchGameplayBridge>() != null)
+            {
+                if (redSpawns.Count < 2 || blueSpawns.Count < 2)
+                {
+                    errorCount++;
+                    sb.AppendLine($"[ERROR] Scene PvP thiếu điểm Spawn cho 2v2: Red={redSpawns.Count}, Blue={blueSpawns.Count} (cần tối thiểu 2 Red & 2 Blue).");
+                }
+                else
+                {
+                    float minTeamDist = float.MaxValue;
+                    for (int r = 0; r < redSpawns.Count; r++)
+                        for (int b = 0; b < blueSpawns.Count; b++)
+                            minTeamDist = Mathf.Min(minTeamDist, Vector3.Distance(redSpawns[r], blueSpawns[b]));
+
+                    if (minTeamDist < 20f)
+                    {
+                        warnCount++;
+                        sb.AppendLine($"[WARN] Khoảng cách gần nhất giữa Spawn Red và Blue hơi gần ({minTeamDist:F1}m < 20m).");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"[OK] 2v2 Spawns sẵn sàng: Solo={soloSpawns}, Red={redSpawns.Count}, Blue={blueSpawns.Count}, min(Red-Blue)={minTeamDist:F1}m.");
+                    }
+                }
             }
 
             if (localGetHit != null && localGetHit.spawnPoint != null)

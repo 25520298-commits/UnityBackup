@@ -140,7 +140,7 @@ public class GameHubService
         CancellationToken ct = default)
     {
         var normalizedQueue = string.IsNullOrWhiteSpace(queueType)
-            ? "deathmatch"
+            ? "1v1"
             : queueType.Trim().ToLowerInvariant();
 
         return _db.PlayerRatings

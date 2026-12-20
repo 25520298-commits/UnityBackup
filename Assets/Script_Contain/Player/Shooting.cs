@@ -85,6 +85,7 @@ public class Shooting : MonoBehaviour
     private bool _waitForMouseRelease;
     private Quaternion _smoothedAimWorldRot = Quaternion.identity;
     private AudioSource _reloadAudioSource;
+    private int _shotSequence;
 
     public float CurrentSpread => _aimZoom != null ? _aimZoom.CurrentSpreadAngle : currentSpread;
     public bool IsPlayerDead => _playerGetHit != null && _playerGetHit.IsDead;
@@ -364,10 +365,11 @@ public class Shooting : MonoBehaviour
             fireDirections[i] = aimRot * Vector3.forward;
         }
         Vector3 networkFireDir = fireDirections[0];
+        int shotSeq = ++_shotSequence;
 
         if (NakamaMatchSync.ActiveInstance != null && NakamaMatchSync.ActiveInstance.IsInMatch)
         {
-            _ = NakamaMatchSync.ActiveInstance.SendShootAsync(bulletTransform.position, networkFireDir, serverWeaponId);
+            _ = NakamaMatchSync.ActiveInstance.SendShootAsync(bulletTransform.position, networkFireDir, serverWeaponId, shotSeq);
         }
 
         for (int i = 0; i < count; i++)
@@ -385,6 +387,7 @@ public class Shooting : MonoBehaviour
                 bComp.serverWeaponId = serverWeaponId;
                 bComp.isVisualOnly = false;
                 bComp.volleyReportedTargets = volleyReportedTargets;
+                bComp.shotSeq = shotSeq;
             }
         }
 

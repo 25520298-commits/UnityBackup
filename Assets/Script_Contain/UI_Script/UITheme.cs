@@ -37,10 +37,12 @@ public static class UITheme
 
     public static string ModeDisplayName(string gameMode)
     {
-        if (string.IsNullOrWhiteSpace(gameMode)) return "Vòng Tuyển Cá Nhân";
+        if (string.IsNullOrWhiteSpace(gameMode)) return "Đấu Đơn 1v1";
         string m = gameMode.Trim().ToUpperInvariant();
+        if (m == "1V1") return "Đấu Đơn 1v1";
+        if (m == "2V2") return "Đấu Đội 2v2";
         if (m == "TDM" || m == "TEAMDEATHMATCH") return "Trận Liên Đội";
-        if (m == "TRAINING") return "Sân Tập Tân Binh";
+        if (m == "PVE" || m == "TRAINING") return "Phòng Tập PvE";
         return "Vòng Tuyển Cá Nhân";
     }
 

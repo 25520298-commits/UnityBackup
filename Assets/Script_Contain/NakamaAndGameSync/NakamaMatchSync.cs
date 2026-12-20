@@ -71,6 +71,7 @@ namespace GameClient.Networking
         public event Action<string> OnStateSyncRawReceived;
         public event Action<ChatPayload> OnChatReceived;
         public event Action<BuyResponsePayload> OnBuyResultReceived;
+        public event Action<string, string> OnEquipReceived;
 
         public bool IsInMatch => NakamaManager.Instance != null && NakamaManager.Instance.IsInMatch;
         public string LocalUserId => NakamaManager.Instance != null ? NakamaManager.Instance.LocalUserId : string.Empty;
@@ -294,7 +295,7 @@ namespace GameClient.Networking
             }
         }
 
-        public async Task SendDamageAsync(string targetUserId, int damage, bool isHeadshot = false, string weaponId = "rifle")
+        public async Task SendDamageAsync(string targetUserId, int damage, bool isHeadshot = false, string weaponId = "rifle", int seq = 0)
         {
             if (!IsInMatch)
             {
@@ -312,7 +313,8 @@ namespace GameClient.Networking
                 weaponId = string.IsNullOrWhiteSpace(weaponId) ? "rifle" : weaponId,
                 hitZone = isHeadshot ? "head" : "body",
                 damage = Mathf.Max(0, damage),
-                isHeadshot = isHeadshot
+                isHeadshot = isHeadshot,
+                seq = seq
             };
 
             var json = JsonUtility.ToJson(dmgPayload);
@@ -327,7 +329,7 @@ namespace GameClient.Networking
             }
         }
 
-        public async Task SendShootAsync(Vector3 origin, Vector3 direction, string weaponId = "rifle")
+        public async Task SendShootAsync(Vector3 origin, Vector3 direction, string weaponId = "rifle", int seq = 0)
         {
             if (!IsInMatch || NakamaManager.Instance == null)
                 return;
@@ -342,7 +344,8 @@ namespace GameClient.Networking
                 oz = origin.z,
                 dx = normDir.x,
                 dy = normDir.y,
-                dz = normDir.z
+                dz = normDir.z,
+                seq = seq
             };
 
             var json = JsonUtility.ToJson(shootPayload);
@@ -356,7 +359,7 @@ namespace GameClient.Networking
             }
         }
 
-        public async Task SendChatAsync(string text)
+        public async Task SendChatAsync(string text, string channel = "all")
         {
             if (!IsInMatch || NakamaManager.Instance == null || string.IsNullOrWhiteSpace(text))
                 return;
@@ -368,7 +371,8 @@ namespace GameClient.Networking
             if (cleaned.Length > 160)
                 cleaned = cleaned.Substring(0, 160);
 
-            var payload = new ChatSendPayload { text = cleaned };
+            string resolvedChannel = string.Equals(channel, "team", StringComparison.OrdinalIgnoreCase) ? "team" : "all";
+            var payload = new ChatSendPayload { text = cleaned, channel = resolvedChannel };
             string json = JsonUtility.ToJson(payload);
             try
             {
@@ -560,6 +564,18 @@ namespace GameClient.Networking
                         OnBuyResultReceived?.Invoke(buyResp);
                     }
                     break;
+
+                case OP_EQUIP:
+                    var eqPayload = JsonUtility.FromJson<EquipPayload>(json);
+                    if (eqPayload != null)
+                    {
+                        string eqUserId = !string.IsNullOrEmpty(eqPayload.userId) ? eqPayload.userId : senderId;
+                        if (!string.IsNullOrEmpty(eqUserId) && !IsSelf(eqUserId) && !string.IsNullOrEmpty(eqPayload.weaponId))
+                        {
+                            OnEquipReceived?.Invoke(eqUserId, eqPayload.weaponId);
+                        }
+                    }
+                    break;
             }
         }
 
@@ -689,6 +705,10 @@ namespace GameClient.Networking
                 if (_remoteIdentities.TryGetValue(respawn.userId, out var identity) && identity != null)
                 {
                     identity.ApplyServerRespawn(respawn.hp, remoteRootPos, rot, respawn.armor);
+                    if (!string.IsNullOrEmpty(respawn.weaponId))
+                    {
+                        identity.SetEquippedWeapon(respawn.weaponId);
+                    }
                 }
                 else if (remote.Transform != null)
                 {
@@ -999,6 +1019,7 @@ namespace GameClient.Networking
             public int armorAbsorbed;
             public bool armorBroken;
             public int attackerMoney = -1;
+            public int seq;
         }
 
         [Serializable]
@@ -1027,12 +1048,14 @@ namespace GameClient.Networking
             public float dx;
             public float dy;
             public float dz;
+            public int seq;
         }
 
         [Serializable]
         private sealed class ChatSendPayload
         {
             public string text;
+            public string channel;
         }
 
         [Serializable]
@@ -1041,13 +1064,15 @@ namespace GameClient.Networking
             public string userId;
             public string username;
             public string team;
+            public string channel;
             public string text;
             public long sentAtUnix;
         }
 
         [Serializable]
-        private sealed class EquipPayload
+        public sealed class EquipPayload
         {
+            public string userId;
             public string weaponId;
         }
 

@@ -15,6 +15,8 @@ using Microsoft.IdentityModel.Tokens;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddUserSecrets<Program>(optional: true);
+builder.Configuration.AddEnvironmentVariables();
 
 // Đọc chuỗi kết nối PostgreSQL (ưu tiên biến môi trường / user-secrets, sau đó đến appsettings*.json).
 // Lưu ý môi trường Docker local trên Windows: container fps-nakama-postgres map sang 127.0.0.1:5433

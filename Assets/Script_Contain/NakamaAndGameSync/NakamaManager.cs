@@ -61,6 +61,7 @@ public class NakamaManager : MonoBehaviour
     public bool IsInMatch => IsConnected && _currentMatch != null;
     public string LocalUserId => _session != null ? _session.UserId : string.Empty;
     public string CurrentMatchId => _currentMatch != null ? _currentMatch.Id : string.Empty;
+    public string CurrentMatchMode { get; private set; } = string.Empty;
     public string CurrentMatchMapName { get; private set; } = string.Empty;
     public string EndpointSummary => $"{scheme}://{host}:{port}";
     public string LastErrorMessage { get; private set; } = string.Empty;
@@ -101,6 +102,7 @@ public class NakamaManager : MonoBehaviour
 
         Instance = this;
         DontDestroyOnLoad(gameObject);
+        ServerConfigLoader.ApplyToNakama(ref scheme, ref host, ref port);
         _lifetimeCts = new CancellationTokenSource();
     }
 
@@ -267,7 +269,7 @@ public class NakamaManager : MonoBehaviour
         return LastLoadoutJson;
     }
 
-    public async Task<IMatch> FindAndJoinMatchAsync(string mode = "deathmatch", string mapName = "Map1", int minPlayers = 2)
+    public async Task<IMatch> FindAndJoinMatchAsync(string mode = "1v1", string mapName = "Random", int minPlayers = 2, int maxPlayers = 0)
     {
         if (_isJoiningMatch)
         {
@@ -304,14 +306,20 @@ public class NakamaManager : MonoBehaviour
                 return null;
             }
 
+            string requestedMode = string.IsNullOrWhiteSpace(mode) ? "1v1" : mode.Trim();
             string requestedMap = string.IsNullOrWhiteSpace(mapName) ? "Random" : mapName.Trim();
-            int clampedMin = Mathf.Clamp(minPlayers, 1, 16);
+            int defaultMaxForMode = string.Equals(requestedMode, "2v2", StringComparison.OrdinalIgnoreCase)
+                ? 4
+                : (string.Equals(requestedMode, "1v1", StringComparison.OrdinalIgnoreCase) ? 2 : 16);
+            int clampedMax = Mathf.Clamp(maxPlayers > 0 ? maxPlayers : defaultMaxForMode, 2, 16);
+            int clampedMin = Mathf.Clamp(minPlayers, 1, clampedMax);
             var requestPayload = JsonUtility.ToJson(new FindMatchRpcRequest
             {
-                mode = string.IsNullOrWhiteSpace(mode) ? "deathmatch" : mode.Trim(),
-                gameMode = string.IsNullOrWhiteSpace(mode) ? "deathmatch" : mode.Trim(),
+                mode = requestedMode,
+                gameMode = requestedMode,
                 mapName = requestedMap,
-                minPlayers = clampedMin
+                minPlayers = clampedMin,
+                maxPlayers = clampedMax
             });
 
             IApiRpc rpcResult;
@@ -359,10 +367,13 @@ public class NakamaManager : MonoBehaviour
                 timeoutSec,
                 "JoinMatch");
             var joinedMatch = _currentMatch;
+            CurrentMatchMode = !string.IsNullOrWhiteSpace(parsed.mode)
+                ? parsed.mode.Trim()
+                : (!string.IsNullOrWhiteSpace(parsed.gameMode) ? parsed.gameMode.Trim() : requestedMode);
             CurrentMatchMapName = !string.IsNullOrWhiteSpace(parsed.mapName)
                 ? parsed.mapName.Trim()
                 : (string.Equals(requestedMap, "Random", StringComparison.OrdinalIgnoreCase) ? "Map1" : requestedMap);
-            Debug.Log($"[NakamaManager] Đã vào trận matchId={joinedMatch?.Id}, mode={mode}, map={CurrentMatchMapName}.");
+            Debug.Log($"[NakamaManager] Đã vào trận matchId={joinedMatch?.Id}, mode={CurrentMatchMode}, map={CurrentMatchMapName}.");
             EnqueueOnMainThread(() => OnMatchJoined?.Invoke(joinedMatch));
             return joinedMatch;
         }
@@ -431,6 +442,7 @@ public class NakamaManager : MonoBehaviour
         }
 
         _currentMatch = null;
+        CurrentMatchMode = string.Empty;
         CurrentMatchMapName = string.Empty;
         LastStateSyncJson = string.Empty;
     }
@@ -617,12 +629,15 @@ public class NakamaManager : MonoBehaviour
         public string gameMode;
         public string mapName;
         public int minPlayers;
+        public int maxPlayers;
     }
 
     [Serializable]
     private sealed class FindMatchRpcResponse
     {
         public string matchId;
+        public string mode;
+        public string gameMode;
         public string mapName;
     }
 }

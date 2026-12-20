@@ -39,6 +39,7 @@ public class InMatchChatController : MonoBehaviour
     private CinemachineInputAxisController _inputAxisController;
 
     private bool _isSubscribed;
+    private bool _teamChannelActive;
     private float _lastActivityUnscaledTime;
     private int _openedFrame = -1;
 
@@ -113,7 +114,12 @@ public class InMatchChatController : MonoBehaviour
         {
             if (Time.frameCount > _openedFrame)
             {
-                if (Input.GetKeyDown(KeyCode.Escape))
+                if (Input.GetKeyDown(KeyCode.Tab) && _bridge != null && _bridge.IsTeamMode)
+                {
+                    _teamChannelActive = !_teamChannelActive;
+                    RefreshHintText();
+                }
+                else if (Input.GetKeyDown(KeyCode.Escape))
                 {
                     CloseChat(sendCurrentText: false);
                 }
@@ -270,7 +276,8 @@ public class InMatchChatController : MonoBehaviour
 
         if (sendCurrentText && !string.IsNullOrWhiteSpace(pendingText) && matchSync != null)
         {
-            _ = matchSync.SendChatAsync(pendingText);
+            string channel = (_teamChannelActive && _bridge != null && _bridge.IsTeamMode) ? "team" : "all";
+            _ = matchSync.SendChatAsync(pendingText, channel);
         }
 
         RestoreGameplayCursorIfAllowed();
@@ -332,8 +339,11 @@ public class InMatchChatController : MonoBehaviour
         string nameColor = isLocal ? "#F69476" : "#FFE4D6";
         string safeName = WrapNoParse(rawName);
         string safeBody = WrapNoParse(payload.text.Replace('\r', ' ').Replace('\n', ' ').Trim());
+        string channelPrefix = string.Equals(payload.channel, "team", StringComparison.OrdinalIgnoreCase)
+            ? "<color=#61D2C6>[TEAM]</color> "
+            : string.Empty;
 
-        AppendLine($"<color={nameColor}><b>{safeName}</b></color>: {safeBody}");
+        AppendLine($"{channelPrefix}<color={nameColor}><b>{safeName}</b></color>: {safeBody}");
     }
 
     private void HandleOpponentJoined(IUserPresence presence)
@@ -390,9 +400,27 @@ public class InMatchChatController : MonoBehaviour
     {
         if (hintText == null) return;
         string chatKey = KeyBindManager.GetKeyDisplayName(GameAction.Chat);
-        hintText.text = IsChatOpen
-            ? "ENTER Gửi   ·   ESC Huỷ"
-            : $"Nhấn [{chatKey}] hoặc ENTER để chat";
+        bool teamMode = _bridge != null && _bridge.IsTeamMode;
+        if (!teamMode) _teamChannelActive = false;
+
+        if (IsChatOpen)
+        {
+            if (teamMode)
+            {
+                string chTag = _teamChannelActive ? "[TEAM]" : "[ALL]";
+                hintText.text = $"{chTag} ENTER Gửi  ·  TAB Đổi kênh  ·  ESC Huỷ";
+            }
+            else
+            {
+                hintText.text = "ENTER Gửi   ·   ESC Huỷ";
+            }
+        }
+        else
+        {
+            hintText.text = teamMode
+                ? $"Nhấn [{chatKey}] hoặc ENTER để chat (TAB đổi All/Team)"
+                : $"Nhấn [{chatKey}] hoặc ENTER để chat";
+        }
     }
 
     private void UpdateCanvasFade()

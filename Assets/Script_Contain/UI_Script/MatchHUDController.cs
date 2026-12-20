@@ -62,6 +62,8 @@ public class MatchHUDController : MonoBehaviour
     private static readonly Color ColTextPrimary = Color.white;
     private static readonly Color ColCoral = new Color(0.965f, 0.580f, 0.463f, 1f);
     private static readonly Color ColRowLocalBg = new Color(0.965f, 0.580f, 0.463f, 0.22f);
+    private static readonly Color ColRowRedBg = new Color(0.949f, 0.478f, 0.404f, 0.14f);
+    private static readonly Color ColRowBlueBg = new Color(0.380f, 0.824f, 0.776f, 0.14f);
     private static readonly Color ColRowEvenBg = new Color(1f, 1f, 1f, 0.06f);
     private static readonly Color ColRowOddBg = new Color(1f, 1f, 1f, 0.02f);
 
@@ -276,8 +278,12 @@ public class MatchHUDController : MonoBehaviour
         string phase = bridge.CurrentPhase ?? string.Empty;
         if (matchPillText != null)
         {
+            matchPillText.richText = true;
             int curRound = Mathf.Max(1, bridge.CurrentRound);
             int ft = Mathf.Max(1, bridge.RoundsToWin);
+            string teamScorePrefix = bridge.IsTeamMode
+                ? $"<color=#F27A67>ĐẤT ĐỎ {bridge.RedRoundWins}</color> - <color=#61D2C6>{bridge.BlueRoundWins} KÊNH XANH</color> · "
+                : string.Empty;
 
             if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
@@ -285,16 +291,16 @@ public class MatchHUDController : MonoBehaviour
                 int cdSec = Mathf.Max(1, Mathf.CeilToInt(bridge.CountdownSeconds));
                 string pillBuyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
                 string matchPoint = (ft > 1 && bridge.MaxRoundWins == ft - 1) ? " · MATCH POINT" : string.Empty;
-                matchPillText.text = $"ROUND {curRound} (FT{ft}){matchPoint} · MUA TRANG BỊ [{pillBuyKey}] · 00:{cdSec:00}";
+                matchPillText.text = $"{teamScorePrefix}R{curRound} (FT{ft}){matchPoint} · MUA [{pillBuyKey}] · 00:{cdSec:00}";
             }
             else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
             {
                 int reSec = Mathf.Max(1, Mathf.CeilToInt(bridge.RoundEndSeconds));
-                matchPillText.text = $"ROUND {curRound} KẾT THÚC · ROUND SAU {reSec}s";
+                matchPillText.text = $"{teamScorePrefix}ROUND {curRound} KẾT THÚC · ROUND SAU {reSec}s";
             }
             else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
             {
-                matchPillText.text = $"{UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()} · CHỜ NGƯỜI CHƠI ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})";
+                matchPillText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} · {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()} · CHỜ ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})";
             }
             else
             {
@@ -304,7 +310,7 @@ public class MatchHUDController : MonoBehaviour
                 string phaseDisplay = string.Equals(phase, "InProgress", StringComparison.OrdinalIgnoreCase)
                     ? "LIVE"
                     : phase.ToUpperInvariant();
-                matchPillText.text = $"R{curRound} (FT{ft}) • {mm:00}:{ss:00} • {phaseDisplay}";
+                matchPillText.text = $"{teamScorePrefix}R{curRound} (FT{ft}) • {mm:00}:{ss:00} • {phaseDisplay}";
             }
         }
 
@@ -520,22 +526,36 @@ public class MatchHUDController : MonoBehaviour
         {
             if (matchEnded)
             {
-                string winnerName = bridge.GetDisplayUsername(bridge.WinnerUserId, null);
                 bool forfeitWin = string.Equals(bridge.EndReason, "OpponentLeft", StringComparison.OrdinalIgnoreCase);
-                if (string.IsNullOrEmpty(bridge.WinnerUserId))
+                if (bridge.IsTeamMode && !string.IsNullOrEmpty(bridge.WinningTeam))
                 {
-                    scoreboardSubtitleText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} · {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()}";
+                    string winTeamLabel = UITheme.TeamDisplayName(bridge.WinningTeam).ToUpperInvariant();
+                    if (string.IsNullOrEmpty(winTeamLabel)) winTeamLabel = bridge.WinningTeam.ToUpperInvariant();
+                    scoreboardSubtitleText.text = forfeitWin
+                        ? $"KẾT THÚC TRẬN 2v2 · ĐỘI {winTeamLabel} THẮNG (ĐỐI THỦ RỜI TRẬN)"
+                        : $"KẾT THÚC TRẬN 2v2 · ĐỘI {winTeamLabel} THẮNG ({bridge.RedRoundWins} - {bridge.BlueRoundWins})";
                 }
                 else
                 {
-                    scoreboardSubtitleText.text = forfeitWin
-                        ? $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG (ĐỐI THỦ RỜI TRẬN)"
-                        : $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG CHUNG CUỘC";
+                    string winnerName = bridge.GetDisplayUsername(bridge.WinnerUserId, null);
+                    if (string.IsNullOrEmpty(bridge.WinnerUserId))
+                    {
+                        scoreboardSubtitleText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} · {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()}";
+                    }
+                    else
+                    {
+                        scoreboardSubtitleText.text = forfeitWin
+                            ? $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG (ĐỐI THỦ RỜI TRẬN)"
+                            : $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG CHUNG CUỘC";
+                    }
                 }
             }
             else
             {
-                scoreboardSubtitleText.text = $"{bridge.GameMode.ToUpperInvariant()} • {bridge.MapName.ToUpperInvariant()}";
+                string scoreSuffix = bridge.IsTeamMode
+                    ? $" • ĐẤT ĐỎ {bridge.RedRoundWins} - {bridge.BlueRoundWins} KÊNH XANH"
+                    : string.Empty;
+                scoreboardSubtitleText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} • {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()}{scoreSuffix}";
             }
         }
 
@@ -591,12 +611,13 @@ public class MatchHUDController : MonoBehaviour
                 bool isLocal = !string.IsNullOrEmpty(localUid) &&
                                string.Equals(r.nakamaUserId, localUid, StringComparison.Ordinal);
 
-                ApplyRowStyling(slot, i, isLocal);
+                ApplyRowStyling(slot, i, isLocal, r.team);
 
                 if (slot.nameText != null)
                 {
                     string baseNm = bridge.GetDisplayUsername(r.nakamaUserId, r.username);
-                    slot.nameText.text = r.roundWins > 0 ? $"[R:{r.roundWins}] {baseNm}" : baseNm;
+                    string teamTag = FormatTeamBadge(r.team);
+                    slot.nameText.text = r.roundWins > 0 ? $"{teamTag}[R:{r.roundWins}] {baseNm}" : $"{teamTag}{baseNm}";
                 }
                 if (slot.killsText != null) slot.killsText.text = r.kills.ToString();
                 if (slot.deathsText != null) slot.deathsText.text = r.deaths.ToString();
@@ -644,12 +665,13 @@ public class MatchHUDController : MonoBehaviour
             bool isLocal = !string.IsNullOrEmpty(localUid) &&
                            string.Equals(p.userId, localUid, StringComparison.Ordinal);
 
-            ApplyRowStyling(slot, i, isLocal);
+            ApplyRowStyling(slot, i, isLocal, p.team);
 
             if (slot.nameText != null)
             {
                 string baseNm = bridge.GetDisplayUsername(p.userId, p.username);
-                slot.nameText.text = $"[R:{p.roundWins}] {baseNm}  (${p.money:N0})";
+                string teamTag = FormatTeamBadge(p.team);
+                slot.nameText.text = $"{teamTag}[R:{p.roundWins}] {baseNm}  (${p.money:N0})";
             }
             if (slot.killsText != null) slot.killsText.text = p.kills.ToString();
             if (slot.deathsText != null) slot.deathsText.text = p.deaths.ToString();
@@ -661,13 +683,37 @@ public class MatchHUDController : MonoBehaviour
         }
     }
 
-    private void ApplyRowStyling(ScoreboardRowRefs slot, int index, bool isLocal)
+    private string FormatTeamBadge(string team)
+    {
+        if (bridge == null || !bridge.IsTeamMode || string.IsNullOrEmpty(team))
+            return string.Empty;
+        if (string.Equals(team, "Red", StringComparison.OrdinalIgnoreCase))
+            return "<color=#F27A67>[Đỏ]</color> ";
+        if (string.Equals(team, "Blue", StringComparison.OrdinalIgnoreCase))
+            return "<color=#61D2C6>[Xanh]</color> ";
+        return string.Empty;
+    }
+
+    private void ApplyRowStyling(ScoreboardRowRefs slot, int index, bool isLocal, string team = null)
     {
         if (slot.rowBg != null)
-            slot.rowBg.color = isLocal ? ColRowLocalBg : (index % 2 == 0 ? ColRowEvenBg : ColRowOddBg);
+        {
+            if (isLocal)
+                slot.rowBg.color = ColRowLocalBg;
+            else if (bridge != null && bridge.IsTeamMode && string.Equals(team, "Red", StringComparison.OrdinalIgnoreCase))
+                slot.rowBg.color = ColRowRedBg;
+            else if (bridge != null && bridge.IsTeamMode && string.Equals(team, "Blue", StringComparison.OrdinalIgnoreCase))
+                slot.rowBg.color = ColRowBlueBg;
+            else
+                slot.rowBg.color = index % 2 == 0 ? ColRowEvenBg : ColRowOddBg;
+        }
 
         Color textCol = isLocal ? ColCoral : ColTextPrimary;
-        if (slot.nameText != null) slot.nameText.color = textCol;
+        if (slot.nameText != null)
+        {
+            slot.nameText.richText = true;
+            slot.nameText.color = textCol;
+        }
         if (slot.killsText != null) slot.killsText.color = textCol;
         if (slot.deathsText != null) slot.deathsText.color = textCol;
         if (slot.assistsText != null) slot.assistsText.color = textCol;
