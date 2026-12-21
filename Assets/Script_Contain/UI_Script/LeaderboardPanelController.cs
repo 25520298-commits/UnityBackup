@@ -331,7 +331,7 @@ public class LeaderboardPanelController : MonoBehaviour
     {
         string raw = AuthManager.Instance != null && !string.IsNullOrWhiteSpace(AuthManager.Instance.backendUrl)
             ? AuthManager.Instance.backendUrl.Trim()
-            : "http://localhost:5259/api/Auth";
+            : ServerConfigLoader.ApplyToAuthUrl("http://localhost:5259/api/Auth");
 
         raw = raw.TrimEnd('/');
         int apiIdx = raw.IndexOf("/api/", StringComparison.OrdinalIgnoreCase);

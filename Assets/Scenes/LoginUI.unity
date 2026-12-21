@@ -7371,7 +7371,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: e571a5dbd2f349ba810a782c66dc5582, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::AuthManager
-  backendUrl: http://localhost:5259/api/Auth
+  backendUrl: http://192.168.106.50:5259/api/Auth
 --- !u!4 &1256342872
 Transform:
   m_ObjectHideFlags: 0
@@ -12029,6 +12029,8 @@ MonoBehaviour:
   getLoadoutRpcId: get_loadout
   findMatchRpcId: find_or_create_fps_match
   fallbackFindMatchRpcId: find_or_create_match
+  findMatchRequestTimeoutSeconds: 10
+  findMatchCooldownSeconds: 3
 --- !u!4 &2015140088
 Transform:
   m_ObjectHideFlags: 0

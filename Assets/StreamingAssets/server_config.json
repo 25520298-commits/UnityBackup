@@ -1,6 +1,6 @@
 {
-  "authBackendUrl": "http://localhost:5259/api/Auth",
+  "authBackendUrl": "http://192.168.106.50:5259/api/Auth",
   "nakamaScheme": "http",
-  "nakamaHost": "127.0.0.1",
+  "nakamaHost": "192.168.106.50",
   "nakamaPort": 7350
 }

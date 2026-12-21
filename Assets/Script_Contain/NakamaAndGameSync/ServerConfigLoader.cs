@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using UnityEngine;
 
 /// <summary>
@@ -25,6 +26,13 @@ public static class ServerConfigLoader
     private static bool _loaded;
     private static ServerConfigData _cached;
 
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetCache()
+    {
+        _loaded = false;
+        _cached = null;
+    }
+
     public static ServerConfigData Load()
     {
         if (_loaded)
@@ -32,65 +40,72 @@ public static class ServerConfigLoader
 
         _loaded = true;
 
-        try
+        string rootPath = Directory.GetParent(Application.dataPath)?.FullName ?? string.Empty;
+        string externalPath = string.IsNullOrEmpty(rootPath)
+            ? string.Empty
+            : Path.Combine(rootPath, ConfigFileName);
+        string streamingPath = Path.Combine(Application.streamingAssetsPath, ConfigFileName);
+
+        string[] candidates = new[] { externalPath, streamingPath };
+        for (int i = 0; i < candidates.Length; i++)
         {
-            string rootPath = Directory.GetParent(Application.dataPath)?.FullName ?? string.Empty;
-            string externalPath = string.IsNullOrEmpty(rootPath)
-                ? string.Empty
-                : Path.Combine(rootPath, ConfigFileName);
+            string path = candidates[i];
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                continue;
 
-            string streamingPath = Path.Combine(Application.streamingAssetsPath, ConfigFileName);
-
-            string chosenPath = null;
-            if (!string.IsNullOrEmpty(externalPath) && File.Exists(externalPath))
-                chosenPath = externalPath;
-            else if (File.Exists(streamingPath))
-                chosenPath = streamingPath;
-
-            if (string.IsNullOrEmpty(chosenPath))
+            try
             {
-                Debug.Log("[ServerConfig] No server_config.json found; using Inspector defaults.");
-                return null;
+                string raw = File.ReadAllText(path, Encoding.UTF8);
+                string json = string.IsNullOrEmpty(raw) ? string.Empty : raw.TrimStart('\uFEFF').Trim();
+                if (string.IsNullOrEmpty(json))
+                {
+                    Debug.LogWarning($"[ServerConfig] '{path}' is empty; checking next candidate.");
+                    continue;
+                }
+
+                ServerConfigData parsed = JsonUtility.FromJson<ServerConfigData>(json);
+                if (parsed == null)
+                {
+                    Debug.LogError($"[ServerConfig] JsonUtility returned null for '{path}'.");
+                    continue;
+                }
+
+                _cached = parsed;
+                Debug.Log($"[ServerConfig] Loaded '{path}' -> Auth='{_cached.authBackendUrl}', Nakama='{_cached.nakamaScheme}://{_cached.nakamaHost}:{_cached.nakamaPort}'.");
+                return _cached;
             }
-
-            string json = File.ReadAllText(chosenPath);
-            if (string.IsNullOrWhiteSpace(json))
-                return null;
-
-            _cached = JsonUtility.FromJson<ServerConfigData>(json);
-            if (_cached != null)
+            catch (Exception ex)
             {
-                Debug.Log($"[ServerConfig] Loaded config from '{chosenPath}' -> Auth='{_cached.authBackendUrl}', Nakama='{_cached.nakamaScheme}://{_cached.nakamaHost}:{_cached.nakamaPort}'.");
+                Debug.LogError($"[ServerConfig] Failed to parse '{path}': {ex.Message}");
             }
         }
-        catch (Exception ex)
-        {
-            Debug.LogWarning($"[ServerConfig] Failed to load server_config.json, using defaults: {ex.Message}");
-            _cached = null;
-        }
 
-        return _cached;
+        Debug.Log("[ServerConfig] No valid server_config.json found; using Inspector defaults.");
+        return null;
     }
 
     public static string ApplyToAuthUrl(string fallbackUrl)
     {
         ServerConfigData cfg = Load();
-        if (cfg != null && !string.IsNullOrWhiteSpace(cfg.authBackendUrl))
-            return cfg.authBackendUrl.Trim().TrimEnd('/');
-        return fallbackUrl;
+        string resolved = (cfg != null && !string.IsNullOrWhiteSpace(cfg.authBackendUrl))
+            ? cfg.authBackendUrl.Trim().TrimEnd('/')
+            : fallbackUrl;
+        Debug.Log($"[ServerConfig] Active Auth URL: '{resolved}'");
+        return resolved;
     }
 
     public static void ApplyToNakama(ref string scheme, ref string host, ref int port)
     {
         ServerConfigData cfg = Load();
-        if (cfg == null)
-            return;
-
-        if (!string.IsNullOrWhiteSpace(cfg.nakamaScheme))
-            scheme = cfg.nakamaScheme.Trim();
-        if (!string.IsNullOrWhiteSpace(cfg.nakamaHost))
-            host = cfg.nakamaHost.Trim();
-        if (cfg.nakamaPort > 0 && cfg.nakamaPort <= 65535)
-            port = cfg.nakamaPort;
+        if (cfg != null)
+        {
+            if (!string.IsNullOrWhiteSpace(cfg.nakamaScheme))
+                scheme = cfg.nakamaScheme.Trim();
+            if (!string.IsNullOrWhiteSpace(cfg.nakamaHost))
+                host = cfg.nakamaHost.Trim();
+            if (cfg.nakamaPort > 0 && cfg.nakamaPort <= 65535)
+                port = cfg.nakamaPort;
+        }
+        Debug.Log($"[ServerConfig] Active Nakama Endpoint: '{scheme}://{host}:{port}'");
     }
 }
