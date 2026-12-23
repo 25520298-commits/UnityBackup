@@ -1,6 +1,6 @@
 {
-  "authBackendUrl": "http://192.168.106.50:5259/api/Auth",
-  "nakamaScheme": "http",
-  "nakamaHost": "192.168.106.50",
-  "nakamaPort": 7350
+  "authBackendUrl": "https://api.tacticalgameshooting.dpdns.org/api/Auth",
+  "nakamaScheme": "https",
+  "nakamaHost": "nakama.tacticalgameshooting.dpdns.org",
+  "nakamaPort": 443
 }
