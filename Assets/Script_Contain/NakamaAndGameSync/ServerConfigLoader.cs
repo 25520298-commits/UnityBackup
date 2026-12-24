@@ -105,6 +105,8 @@ public static class ServerConfigLoader
                 host = cfg.nakamaHost.Trim();
             if (cfg.nakamaPort > 0 && cfg.nakamaPort <= 65535)
                 port = cfg.nakamaPort;
+            else if (string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase))
+                port = 443;
         }
         Debug.Log($"[ServerConfig] Active Nakama Endpoint: '{scheme}://{host}:{port}'");
     }
