@@ -216,14 +216,15 @@ if (!app.Environment.IsDevelopment() && !hasCorsOrigins)
     startupLogger.LogWarning("Cors:AllowedOrigins đang trống trong môi trường {Environment}; CORS cross-origin bị khóa mặc định.", app.Environment.EnvironmentName);
 }
 
-// 6. Chỉ tin cậy Nginx Reverse Proxy trên loopback để lấy IP thật mà không bị giả mạo X-Forwarded-For
+// 6. Chỉ tin cậy Nginx/Cloudflared proxy nội bộ (loopback + Docker bridge 172.16.0.0/12) để lấy IP thật của người chơi
 var forwardedOptions = new ForwardedHeadersOptions
 {
     ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
-    ForwardLimit = 1
+    ForwardLimit = 2
 };
 forwardedOptions.KnownProxies.Add(IPAddress.Loopback);
 forwardedOptions.KnownProxies.Add(IPAddress.IPv6Loopback);
+forwardedOptions.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("172.16.0.0/12"));
 app.UseForwardedHeaders(forwardedOptions);
 
 // 7. Global Exception Handler tránh lộ stack trace hoặc trả 500 trống ở Production
