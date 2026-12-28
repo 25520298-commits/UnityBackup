@@ -23,6 +23,7 @@ public sealed class PendingMatchRetryService : BackgroundService
         _logger = logger;
     }
 
+    /// <summary>Vòng lặp nền: đợi 15s sau khi khởi động rồi định kỳ mỗi 60s gọi Nakama đồng bộ lại các trận đấu nằm trong Outbox.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try

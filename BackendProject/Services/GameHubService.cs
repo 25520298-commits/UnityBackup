@@ -14,6 +14,10 @@ public record ParticipantResultDto(
     int RatingDelta,
     bool IsWinner);
 
+/// <summary>
+/// Service nghiệp vụ cốt lõi cho Game Hub: chốt kết quả trận + cập nhật Bảng xếp hạng trong transaction
+/// và lưu tin nhắn chat có kèm ngày hết hạn (ExpiresAt) phục vụ dọn dẹp tự động.
+/// </summary>
 public class GameHubService
 {
     public const int DefaultChatRetentionDays = 7;
@@ -30,6 +34,7 @@ public class GameHubService
             : DefaultChatRetentionDays;
     }
 
+    /// <summary>Chốt trận đấu, cập nhật bảng MatchParticipants và cộng/trừ điểm MMR trên PlayerRatings trong một transaction an toàn.</summary>
     public async Task<bool> CompleteMatchAndUpdateLeaderboardAsync(
         Guid matchId,
         int seasonId,
@@ -133,6 +138,7 @@ public class GameHubService
         });
     }
 
+    /// <summary>Truy vấn danh sách Top bảng xếp hạng theo SeasonId và QueueType (1v1/2v2) sắp xếp theo Rating giảm dần.</summary>
     public Task<List<PlayerRating>> GetTopLeaderboardAsync(
         int seasonId,
         string queueType,
@@ -152,6 +158,7 @@ public class GameHubService
             .ToListAsync(ct);
     }
 
+    /// <summary>Lưu tin nhắn chat mới vào PostgreSQL kèm thời điểm hết hạn ExpiresAt (mặc định 7 ngày) để tối ưu dung lượng.</summary>
     public async Task<ChatMessage> SendChatMessageAsync(
         Guid channelId,
         string senderUserId,

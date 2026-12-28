@@ -27,6 +27,7 @@ public sealed class AuthTokenCleanupService : BackgroundService
         _interval = TimeSpan.FromMinutes(resolvedMinutes);
     }
 
+    /// <summary>Vòng lặp nền: định kỳ (mặc định 30 phút) xóa trắng OTP và RefreshToken đã hết hạn trong bảng Users trực tiếp trên SQL.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try

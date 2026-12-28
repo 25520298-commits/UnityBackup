@@ -14,6 +14,7 @@ public sealed class PostgresHealthCheck : IHealthCheck
         _db = db;
     }
 
+    /// <summary>Thực thi kiểm tra kết nối trực tiếp tới PostgreSQL cho endpoint GET /health (trả Healthy hoặc Unhealthy).</summary>
     public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context,
         CancellationToken cancellationToken = default)

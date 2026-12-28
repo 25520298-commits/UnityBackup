@@ -21,6 +21,7 @@ public sealed class UserAuthStateCache
 
     private static string BuildKey(string userId) => $"auth_state:{userId}";
 
+    /// <summary>Lấy trạng thái IsActive & TokenVersion từ IMemoryCache (TTL 45s); nếu miss thì truy vấn nhẹ từ bảng Users.</summary>
     public async Task<CachedUserAuthState?> GetOrFetchAsync(
         string userId,
         AppDbContext db,
@@ -44,6 +45,7 @@ public sealed class UserAuthStateCache
         return state;
     }
 
+    /// <summary>Xóa ngay cache trạng thái xác thực của User khi đổi mật khẩu, reset mật khẩu hoặc đăng xuất để thu hồi JWT tức thì.</summary>
     public void Invalidate(string userId)
     {
         if (!string.IsNullOrWhiteSpace(userId))

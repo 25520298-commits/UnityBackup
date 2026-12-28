@@ -16,6 +16,7 @@ public sealed class InternalServerKeyAttribute : Attribute, IAsyncActionFilter
 {
     public const string HeaderName = "X-Server-Key";
 
+    /// <summary>Chặn request nếu thiếu hoặc sai header X-Server-Key (dùng FixedTimeEquals chống tấn công đo thời gian).</summary>
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         var services = context.HttpContext.RequestServices;

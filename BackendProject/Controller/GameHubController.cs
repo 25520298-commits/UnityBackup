@@ -9,6 +9,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GameBackend.Controllers;
 
+/// <summary>
+/// Controller quản lý dữ liệu trận đấu và Bảng xếp hạng (Leaderboard) theo từng mùa giải & chế độ (1v1, 2v2, deathmatch, TDM).
+/// </summary>
 [ApiController]
 [Route("api/game")]
 public class GameHubController : ControllerBase
@@ -37,6 +40,7 @@ public class GameHubController : ControllerBase
         string? WinnerUserId,
         List<ParticipantResultDto> Results);
 
+    /// <summary>POST /api/game/matches (Internal Only) — Tạo bản ghi trận đấu mới và danh sách người tham gia ban đầu trong PostgreSQL.</summary>
     [InternalServerKey]
     [HttpPost("matches")]
     public async Task<IActionResult> CreateMatch([FromBody] CreateMatchRequest request, CancellationToken ct)
@@ -100,6 +104,7 @@ public class GameHubController : ControllerBase
         });
     }
 
+    /// <summary>POST /api/game/matches/complete (Internal Only) — Chốt kết quả trận và cập nhật điểm MMR/thắng-thua vào bảng xếp hạng.</summary>
     [InternalServerKey]
     [HttpPost("matches/complete")]
     public async Task<IActionResult> CompleteMatch([FromBody] CompleteMatchRequest request, CancellationToken ct)
@@ -135,6 +140,10 @@ public class GameHubController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// GET /api/game/leaderboard — Trả về Top người chơi có điểm MMR cao nhất theo Season và QueueType (1v1/2v2),
+    /// tận dụng composite index (SeasonId, QueueType, Rating DESC) và giới hạn LeaderboardPolicy (20 req/phút).
+    /// </summary>
     [Authorize]
     [EnableRateLimiting("LeaderboardPolicy")]
     [HttpGet("leaderboard")]

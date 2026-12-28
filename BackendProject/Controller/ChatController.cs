@@ -9,6 +9,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GameBackend.Controllers;
 
+/// <summary>
+/// Controller quản lý kênh chat và lịch sử tin nhắn lưu trữ lâu dài (Global, Match, Team, Whisper)
+/// có kiểm tra quyền truy cập kênh, tự động ẩn tin nhắn hết hạn (ExpiresAt) và giới hạn tốc độ ChatPolicy (30 req/phút).
+/// </summary>
 [Authorize]
 [EnableRateLimiting("ChatPolicy")]
 [ApiController]
@@ -35,6 +39,7 @@ public class ChatController : ControllerBase
     public record GetOrCreateChannelRequest(string ChannelType, string? ReferenceId);
     public record SendChatRequest(Guid ChannelId, string? SenderUserId, string Content);
 
+    /// <summary>POST /api/chat/channels — Lấy hoặc tạo mới kênh chat (Global/Match/Team/Whisper) sau khi xác minh quyền truy cập.</summary>
     [HttpPost("channels")]
     public async Task<IActionResult> GetOrCreateChannel([FromBody] GetOrCreateChannelRequest request, CancellationToken ct)
     {
@@ -100,6 +105,7 @@ public class ChatController : ControllerBase
         }
     }
 
+    /// <summary>GET /api/chat/channels/{channelId}/messages — Tải danh sách tin nhắn còn hạn (chưa xóa, ExpiresAt > Now) theo thứ tự thời gian.</summary>
     [HttpGet("channels/{channelId:guid}/messages")]
     public async Task<IActionResult> GetMessages(
         Guid channelId,
@@ -131,6 +137,7 @@ public class ChatController : ControllerBase
         return Ok(messages);
     }
 
+    /// <summary>POST /api/chat/messages — Gửi tin nhắn mới vào kênh hợp lệ (chặn giả mạo SenderUserId khác JWT hiện tại).</summary>
     [HttpPost("messages")]
     public async Task<IActionResult> SendMessage([FromBody] SendChatRequest request, CancellationToken ct)
     {
@@ -171,6 +178,7 @@ public class ChatController : ControllerBase
         }
     }
 
+    /// <summary>Trích xuất và xác thực định dạng UserId từ claim NameIdentifier trong JWT đang đăng nhập.</summary>
     private bool TryGetAuthenticatedUserId(out string userId)
     {
         var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim();
@@ -184,6 +192,7 @@ public class ChatController : ControllerBase
         return true;
     }
 
+    /// <summary>Kiểm tra chuỗi UserId chỉ chứa ký tự chữ/số và dài tối đa 16 ký tự.</summary>
     private static bool IsValidUserIdFormat(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 16)
@@ -198,6 +207,7 @@ public class ChatController : ControllerBase
         return true;
     }
 
+    /// <summary>Chuẩn hóa mã phòng chat riêng (Whisper) thành cặp '{idNhỏ}_{idLớn}' để hai người luôn vào chung một kênh duy nhất.</summary>
     private static bool TryCanonicalizeWhisperRef(string? rawRef, out string canonicalRef)
     {
         canonicalRef = string.Empty;
@@ -221,6 +231,7 @@ public class ChatController : ControllerBase
         return true;
     }
 
+    /// <summary>Kiểm tra quyền đọc/gửi tin nhắn trên kênh: Global mở chung, Whisper chỉ 2 chủ kênh, Match/Team chỉ người tham gia đúng trận/đội.</summary>
     private async Task<bool> CanAccessChannelAsync(ChatChannel channel, string userId, CancellationToken ct)
     {
         if (string.Equals(channel.ChannelType, "Global", StringComparison.OrdinalIgnoreCase))

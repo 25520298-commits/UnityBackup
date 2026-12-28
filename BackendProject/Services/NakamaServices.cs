@@ -32,6 +32,10 @@ public sealed class NakamaService : INakamaService
         _logger = logger;
     }
 
+    /// <summary>
+    /// Gọi Nakama /v2/account/authenticate/custom với Basic Auth (ServerKey) và chữ ký HMAC-SHA256 (backend_sig, backend_ts)
+    /// để tạo/đăng nhập tài khoản Nakama cho User và trả về bộ NakamaUserId + Token + RefreshToken.
+    /// </summary>
     public async Task<NakamaSessionResult?> EnsureNakamaAccountAsync(User user, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.ServerKey))
@@ -114,6 +118,7 @@ public sealed class NakamaService : INakamaService
         }
     }
 
+    /// <summary>Gọi RPC sync_account_status sang Nakama để đồng bộ trạng thái khóa/mở tài khoản và thu hồi phiên (có retry 1 lần).</summary>
     public async Task<bool> SyncAccountStatusAsync(
         string userId,
         string? nakamaUserId,
@@ -148,12 +153,14 @@ public sealed class NakamaService : INakamaService
         return result != null;
     }
 
+    /// <summary>Kích hoạt RPC retry_pending_match_results trên Nakama để đồng bộ lại tối đa 20 trận còn tồn trong Outbox.</summary>
     public async Task<bool> TriggerPendingMatchRetryAsync(CancellationToken ct = default)
     {
         var result = await CallRpcAsync("retry_pending_match_results", new { maxBatch = 20 }, ct);
         return result != null;
     }
 
+    /// <summary>Gửi yêu cầu HTTP POST tới Server-to-Server RPC của Nakama (/v2/rpc/{rpcId}?http_key=...) với payload JSON bọc 2 lớp.</summary>
     public async Task<string?> CallRpcAsync(string rpcId, object payload, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.HttpKey))
@@ -191,6 +198,7 @@ public sealed class NakamaService : INakamaService
         }
     }
 
+    /// <summary>Giải mã phần payload của Nakama JWT để trích xuất claim "uid" (UUID định danh người chơi trên Nakama).</summary>
     private static string? ExtractUserIdFromNakamaJwt(string jwt)
     {
         try

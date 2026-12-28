@@ -28,6 +28,7 @@ public sealed class ChatMessageCleanupService : BackgroundService
         _cleanupInterval = TimeSpan.FromHours(hours);
     }
 
+    /// <summary>Vòng lặp nền: định kỳ (mặc định 6 giờ) xóa hàng loạt tin nhắn đã hết hạn ExpiresAt hoặc IsDeleted trực tiếp trên SQL.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try

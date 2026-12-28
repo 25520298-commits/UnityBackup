@@ -32,6 +32,10 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 1. NAKAMA XÁC MINH TÀI KHOẢN & CẬP NHẬT IP ====================
+        /// <summary>
+        /// POST /api/internal/sync/verify-account — Nakama gọi để xác minh tài khoản theo NakamaUserId,
+        /// cập nhật LastLoginIp/LastLoginAt và trả về trạng thái IsActive + TokenVersion mới nhất.
+        /// </summary>
         [HttpPost("verify-account")]
         public async Task<IActionResult> VerifyAccount([FromBody] VerifyAccountSyncRequest request)
         {
@@ -68,6 +72,10 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 2. NAKAMA ĐẨY KẾT QUẢ TRẬN ĐẤU VÀO POSTGRESQL ====================
+        /// <summary>
+        /// POST /api/internal/sync/match-result — Nhận kết quả trận (1v1/2v2) từ fps_match.lua, chống ghi trùng bằng IdempotencyKey,
+        /// tự khởi tạo Season 1 nếu chưa có, tính biến động MMR (+25/-18 kèm bonus K/D) và lưu atomic trong 1 transaction PostgreSQL.
+        /// </summary>
         [HttpPost("match-result")]
         public async Task<IActionResult> SubmitMatchResult([FromBody] MatchResultSyncRequest request)
         {
@@ -358,6 +366,7 @@ namespace GameBackend.Controllers
             });
         }
 
+        /// <summary>Kiểm tra ngoại lệ DbUpdateException có phải lỗi trùng khóa duy nhất PostgreSQL (SQLSTATE 23505) hay không.</summary>
         private static bool IsUniqueViolation(DbUpdateException ex)
         {
             return ex.InnerException is Npgsql.PostgresException { SqlState: "23505" };

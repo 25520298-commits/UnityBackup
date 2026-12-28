@@ -57,6 +57,7 @@ namespace GameBackend.Controllers
             _authStateCache = authStateCache;
         }
 
+        /// <summary>Đọc thời hạn hiệu lực mã OTP đặt lại mật khẩu (mặc định 15 phút nếu không cấu hình Auth:ResetTokenMinutes).</summary>
         private TimeSpan GetResetTokenLifetime()
         {
             var minutes = _configuration.GetValue<int?>("Auth:ResetTokenMinutes");
@@ -65,6 +66,7 @@ namespace GameBackend.Controllers
                 : DefaultResetTokenLifetime;
         }
 
+        /// <summary>Kiểm tra mã OTP khôi phục mật khẩu của người dùng có bị trống hoặc đã quá hạn hay chưa.</summary>
         private static bool IsResetTokenExpired(User user, DateTime utcNow)
         {
             return string.IsNullOrWhiteSpace(user.ResetToken) ||
@@ -72,6 +74,7 @@ namespace GameBackend.Controllers
                    user.ResetTokenExpiry.Value <= utcNow;
         }
 
+        /// <summary>Xóa sạch mã OTP khôi phục, thời hạn và bộ đếm số lần nhập sai của tài khoản sau khi dùng hoặc hết hạn.</summary>
         private async Task ClearResetTokenAsync(User user, bool saveChanges = true)
         {
             user.ResetToken = null;
@@ -82,6 +85,7 @@ namespace GameBackend.Controllers
                 await _context.SaveChangesAsync();
         }
 
+        /// <summary>Đọc bộ thông số máy chủ SMTP (Gmail/EmailSettings) để phục vụ gửi email OTP khôi phục mật khẩu.</summary>
         private (string? Server, int Port, string? SenderName, string? SenderEmail, string? AppPassword) GetEmailSettings()
         {
             // Ưu tiên nhóm key EmailSettings:*, fallback sang Smtp:* để tương thích cấu hình cũ
@@ -95,6 +99,7 @@ namespace GameBackend.Controllers
             return (server, port, senderName, senderEmail, appPassword);
         }
 
+        /// <summary>Xác nhận cấu hình email SMTP đã điền đủ SenderEmail và AppPassword hợp lệ hay chưa.</summary>
         private bool HasValidEmailConfig()
         {
             var (_, _, _, senderEmail, appPassword) = GetEmailSettings();
@@ -105,6 +110,10 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 1. API ĐĂNG KÝ ====================
+        /// <summary>
+        /// POST /api/Auth/register — Tạo tài khoản mới: chuẩn hóa email/username, kiểm tra trùng lặp,
+        /// sinh UserId 12 ký tự hex (chữ + số), băm mật khẩu bằng BCrypt và lưu vào PostgreSQL (có retry khi trùng ID).
+        /// </summary>
         [HttpPost("register")]
         public async Task<IActionResult> Register([FromBody] RegisterRequest request)
         {
@@ -161,6 +170,10 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 2. API ĐĂNG NHẬP (SONG SONG NAKAMA & PLAYFAB) ====================
+        /// <summary>
+        /// POST /api/Auth/login — Xác thực mật khẩu BCrypt, kiểm tra trạng thái IsActive, đồng thời gọi song song
+        /// Nakama (kèm chữ ký HMAC-SHA256) và PlayFab để cấp cặp JWT + RefreshToken và Nakama Session Token cho Unity.
+        /// </summary>
         [HttpPost("login")]
         public async Task<IActionResult> Login([FromBody] LoginRequest request)
         {
@@ -234,6 +247,7 @@ namespace GameBackend.Controllers
             });
         }
 
+        /// <summary>Gọi PlayFab Server API LoginWithServerCustomId (chế độ graceful degradation: lỗi PlayFab không làm gián đoạn đăng nhập).</summary>
         private async Task<PlayFabLoginResult?> LoginPlayFabAsync(
             string userId,
             string titleId,
@@ -291,6 +305,10 @@ namespace GameBackend.Controllers
         private sealed record PlayFabLoginResult(string? PlayFabId, string? SessionTicket, string? EntityToken);
 
         // ==================== 3. API ĐỔI MẬT KHẨU (YÊU CẦU JWT) ====================
+        /// <summary>
+        /// POST /api/Auth/change-password — Xác minh mật khẩu cũ, cập nhật hash BCrypt mới, tăng TokenVersion,
+        /// xóa cache auth và đồng bộ thu hồi phiên sang Nakama để đá các thiết bị cũ.
+        /// </summary>
         [Authorize]
         [HttpPost("change-password")]
         public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
@@ -329,6 +347,10 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 4. API QUÊN MẬT KHẨU (GỬI MAILKIT) ====================
+        /// <summary>
+        /// POST /api/Auth/forgot-password — Sinh mã OTP 6 chữ số bằng CSPRNG, áp dụng cooldown 60 giây chống spam,
+        /// lưu hạn sử dụng và gửi mã qua SMTP (MailKit) mà không tiết lộ email có tồn tại hay không.
+        /// </summary>
         [HttpPost("forgot-password")]
         public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request)
         {
@@ -398,6 +420,10 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 5. API ĐẶT LẠI MẬT KHẨU ====================
+        /// <summary>
+        /// POST /api/Auth/reset-password — Xác thực mã OTP bằng so sánh constant-time (tối đa 5 lần sai),
+        /// cập nhật mật khẩu mới, tăng TokenVersion và đồng bộ đăng xuất toàn bộ phiên Nakama cũ.
+        /// </summary>
         [HttpPost("reset-password")]
         public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
         {
@@ -461,6 +487,9 @@ namespace GameBackend.Controllers
         }
 
         // ==================== 6. API REFRESH TOKEN, LOGOUT & PROFILE (/me) ====================
+        /// <summary>
+        /// POST /api/Auth/refresh — Xác thực hash SHA-256 của Refresh Token và xoay vòng (rotate) cấp cặp JWT + Refresh Token mới.
+        /// </summary>
         [HttpPost("refresh")]
         public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequest request)
         {
@@ -495,6 +524,9 @@ namespace GameBackend.Controllers
             });
         }
 
+        /// <summary>
+        /// POST /api/Auth/logout — Xóa Refresh Token, tăng TokenVersion để thu hồi ngay mọi JWT cũ và đồng bộ đăng xuất sang Nakama.
+        /// </summary>
         [Authorize]
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
@@ -525,6 +557,9 @@ namespace GameBackend.Controllers
             return Ok(new { message = "Đăng xuất thành công!" });
         }
 
+        /// <summary>
+        /// GET /api/Auth/me — Trả về thông tin hồ sơ người chơi hiện tại (UserId, Username, Email, NakamaUserId, LastLoginIp) từ JWT.
+        /// </summary>
         [Authorize]
         [HttpGet("me")]
         public async Task<IActionResult> GetProfile()
@@ -557,6 +592,7 @@ namespace GameBackend.Controllers
         }
 
         // ==================== HÀM PHỤ TRỢ: LẤY IP CLIENT, REFRESH TOKEN, SINH ID, JWT & EMAIL ====================
+        /// <summary>Lấy địa chỉ IP thật của client sau middleware ForwardedHeaders an toàn (chống giả mạo header).</summary>
         private string GetClientIpAddress()
         {
             // Chỉ tin cậy RemoteIpAddress (đã được UseForwardedHeaders chuẩn hóa an toàn từ KnownProxies = Loopback),
@@ -572,6 +608,7 @@ namespace GameBackend.Controllers
             return ip.Length > 45 ? ip[..45] : ip;
         }
 
+        /// <summary>Sinh Refresh Token ngẫu nhiên 48 byte (hạn 14 ngày) và chỉ lưu bản băm SHA-256 vào DB.</summary>
         private string IssueRefreshToken(User user)
         {
             var rawToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
@@ -580,12 +617,14 @@ namespace GameBackend.Controllers
             return rawToken;
         }
 
+        /// <summary>Băm chuỗi Refresh Token thô bằng SHA-256 trước khi lưu hoặc tra cứu trong PostgreSQL.</summary>
         private static string HashRefreshToken(string rawToken)
         {
             var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(rawToken));
             return Convert.ToHexString(bytes);
         }
 
+        /// <summary>Sinh UserId duy nhất 12 ký tự hex chữ thường đảm bảo chứa cả chữ cái (a-f) lẫn chữ số (0-9).</summary>
         private async Task<string> GenerateUniqueUserIdAsync()
         {
             const int maxAttempts = 50;
@@ -606,6 +645,7 @@ namespace GameBackend.Controllers
             throw new InvalidOperationException("Không thể sinh UserId 12 ký tự chữ + số duy nhất sau 50 lần thử.");
         }
 
+        /// <summary>Tạo JSON Web Token (HMAC-SHA256, hiệu lực 2 giờ) chứa UserId, Email, Username và claim token_version.</summary>
         private string GenerateJwtToken(User user)
         {
             var jwtKey = _configuration["Jwt:Key"] ?? throw new InvalidOperationException("Thiếu Jwt:Key");
@@ -634,6 +674,7 @@ namespace GameBackend.Controllers
             return tokenHandler.WriteToken(token);
         }
 
+        /// <summary>Kết nối SMTP (STARTTLS cổng 587, timeout 10s) bằng MailKit để gửi email HTML chứa mã OTP khôi phục mật khẩu.</summary>
         private async Task SendResetEmailAsync(string toEmail, string resetToken, int expireMinutes, CancellationToken ct)
         {
             var (smtpServer, smtpPort, senderName, senderEmail, appPassword) = GetEmailSettings();
