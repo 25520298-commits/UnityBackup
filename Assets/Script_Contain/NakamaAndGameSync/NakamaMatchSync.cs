@@ -30,8 +30,8 @@ namespace GameClient.Networking
         [SerializeField] private string defaultMode = "deathmatch";
         [SerializeField] private string defaultMapName = "Map1";
 
-        [Header("Đồng bộ & Nội suy (20Hz)")]
-        [SerializeField] private float moveSendRateHz = 20f;
+        [Header("Đồng bộ & Nội suy (15Hz + Delta)")]
+        [SerializeField] private float moveSendRateHz = 15f;
         [SerializeField] private float positionLerpSpeed = 14f;
         [SerializeField] private float rotationLerpSpeed = 16f;
         [SerializeField] private float maxExtrapolationSeconds = 0.10f;
@@ -52,7 +52,9 @@ namespace GameClient.Networking
         private MapSpawnPointsRegistry _spawnRegistry;
         private MapSafetyBounds _safetyBounds;
         private float _moveSendTimer;
+        private float _timeSinceLastMoveSend;
         private Vector3 _lastSentPosition;
+        private Quaternion _lastSentRotation = Quaternion.identity;
         private bool _hasLastSentPosition;
         private Vector3 _computedVelocity;
         private int _isSendingMove;
@@ -228,58 +230,65 @@ namespace GameClient.Networking
 
             var sendInterval = 1f / Mathf.Max(1f, moveSendRateHz);
             _moveSendTimer += Time.deltaTime;
+            _timeSinceLastMoveSend += Time.deltaTime;
             if (_moveSendTimer < sendInterval)
                 return;
 
             _moveSendTimer %= sendInterval;
 
-            if (Interlocked.CompareExchange(ref _isSendingMove, 1, 0) != 0)
-                return;
-
             var rawPos = localPlayerTransform.position;
             if (!MapSafetyBounds.IsFinite(rawPos))
-            {
-                Interlocked.Exchange(ref _isSendingMove, 0);
                 return;
-            }
+
             var currentPos = MapSpawnPointsRegistry.RootPositionToFeetPosition(rawPos, localPlayerTransform);
             var currentRot = localPlayerTransform.rotation;
             if (!MapSafetyBounds.IsFinite(currentPos) || !IsFiniteQuaternion(currentRot))
-            {
-                Interlocked.Exchange(ref _isSendingMove, 0);
                 return;
-            }
 
             if (_hasLastSentPosition)
             {
                 _computedVelocity = (currentPos - _lastSentPosition) / sendInterval;
+                bool posUnchanged = (currentPos - _lastSentPosition).sqrMagnitude < 0.0004f;
+                bool rotUnchanged = Quaternion.Angle(currentRot, _lastSentRotation) < 0.8f;
+                bool velZero = _computedVelocity.sqrMagnitude < 0.01f;
+                if (posUnchanged && rotUnchanged && velZero && _timeSinceLastMoveSend < 0.5f)
+                    return;
             }
             else
             {
                 _computedVelocity = Vector3.zero;
                 _hasLastSentPosition = true;
             }
+
+            if (Interlocked.CompareExchange(ref _isSendingMove, 1, 0) != 0)
+                return;
+
             _lastSentPosition = currentPos;
+            _lastSentRotation = currentRot;
+            _timeSinceLastMoveSend = 0f;
 
             var movePayload = new MovePayload
             {
-                x = currentPos.x,
-                y = currentPos.y,
-                z = currentPos.z,
-                qx = currentRot.x,
-                qy = currentRot.y,
-                qz = currentRot.z,
-                qw = currentRot.w,
-                vx = _computedVelocity.x,
-                vy = _computedVelocity.y,
-                vz = _computedVelocity.z,
-                ry = currentRot.eulerAngles.y,
-                t = Time.realtimeSinceStartup
+                x = Round2(currentPos.x),
+                y = Round2(currentPos.y),
+                z = Round2(currentPos.z),
+                qx = Round3(currentRot.x),
+                qy = Round3(currentRot.y),
+                qz = Round3(currentRot.z),
+                qw = Round3(currentRot.w),
+                vx = Round2(_computedVelocity.x),
+                vy = Round2(_computedVelocity.y),
+                vz = Round2(_computedVelocity.z),
+                ry = Round2(currentRot.eulerAngles.y),
+                t = Round2(Time.realtimeSinceStartup)
             };
 
             var bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(movePayload));
             _ = SendMoveInternalAsync(bytes);
         }
+
+        private static float Round2(float v) => Mathf.Round(v * 100f) / 100f;
+        private static float Round3(float v) => Mathf.Round(v * 1000f) / 1000f;
 
         private async Task SendMoveInternalAsync(byte[] payloadBytes)
         {
