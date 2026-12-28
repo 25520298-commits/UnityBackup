@@ -137,12 +137,13 @@ builder.Services.AddRateLimiter(options =>
         if (ip is { IsIPv4MappedToIPv6: true })
             ip = ip.MapToIPv4();
 
-        return RateLimitPartition.GetFixedWindowLimiter(
+        return RateLimitPartition.GetSlidingWindowLimiter(
             partitionKey: ip?.ToString() ?? "unknown",
-            factory: _ => new FixedWindowRateLimiterOptions
+            factory: _ => new SlidingWindowRateLimiterOptions
             {
-                PermitLimit = 10,
+                PermitLimit = 60,
                 Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
                 QueueLimit = 0
             });
     });
@@ -162,7 +163,7 @@ builder.Services.AddRateLimiter(options =>
             partitionKey: GetClientKey(httpContext),
             factory: _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 20,
+                PermitLimit = 40,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
