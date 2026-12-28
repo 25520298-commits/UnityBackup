@@ -207,6 +207,7 @@ local MAP_SPAWN_POINTS = {
 
 math.randomseed(os.time())
 
+-- [Cấu hình] Đọc biến môi trường Docker từ nk.get_context().env (do os.getenv bị vô hiệu hóa trong sandbox Lua của Nakama).
 local function get_env(key, default_val)
     local ok, ctx = pcall(nk.get_context)
     if ok and type(ctx) == "table" and type(ctx.env) == "table" then
@@ -219,22 +220,26 @@ end
 local GAME_BACKEND_URL = get_env("GAME_BACKEND_URL", "http://host.docker.internal:5259")
 local INTERNAL_SYNC_KEY = get_env("INTERNAL_SYNC_KEY", "")
 
+-- [Toán học/Anti-Cheat] Kiểm tra giá trị số hữu hạn (loại bỏ NaN và +/-Infinity từ gói tin mạng lỗi).
 local function is_finite_number(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
+-- [Toán học] Giới hạn giá trị v nằm trong đoạn [min_v, max_v] để kẹp tọa độ hoặc thông số trong biên hợp lệ.
 local function clamp(v, min_v, max_v)
     if v < min_v then return min_v end
     if v > max_v then return max_v end
     return v
 end
 
+-- [Tiện ích] Đếm tổng số phần tử/khóa hiện có trong một bảng Lua (dùng đếm người chơi đang online).
 local function count_table_keys(tbl)
     local n = 0
     for _ in pairs(tbl) do n = n + 1 end
     return n
 end
 
+-- [Toán học 3D] Tính khoảng cách Euclid 3 chiều giữa hai tọa độ a và b (dùng kiểm tra tầm bắn, chống teleport và chọn điểm spawn).
 local function distance_3d(a, b)
     local dx = (a.x or 0) - (b.x or 0)
     local dy = (a.y or 0) - (b.y or 0)
@@ -242,6 +247,7 @@ local function distance_3d(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+-- [Chế độ chơi] Xác định chế độ hiện tại có phải đấu đội (2v2 hoặc TDM) để bật chia phe Red/Blue và chặn bắn đồng đội.
 local function is_team_mode(game_mode)
     if type(game_mode) ~= "string" then
         return false
@@ -250,6 +256,7 @@ local function is_team_mode(game_mode)
     return lower == "2v2" or lower == "tdm"
 end
 
+-- [Chia đội 2v2/TDM] Tự động phân bổ người chơi mới vào đội Red hoặc Blue cân bằng (tối đa max_players/2 mỗi phe).
 local function assign_team(state)
     if not is_team_mode(state.game_mode) then
         return "Solo"
@@ -271,6 +278,7 @@ local function assign_team(state)
     return (red_count <= blue_count) and "Red" or "Blue"
 end
 
+-- [Spawn an toàn] Chọn điểm hồi sinh chưa bị chiếm thuộc đúng đội (Red/Blue/Solo) và xa kẻ địch nhất trên bản đồ hiện tại.
 local function pick_safe_spawn(state, team, exclude_uid, used_indices)
     local map_spawns = MAP_SPAWN_POINTS[state.map_name] or MAP_SPAWN_POINTS.Map1
     local team_key = tostring(team or "Solo")
@@ -323,6 +331,7 @@ local function pick_safe_spawn(state, team, exclude_uid, used_indices)
     }
 end
 
+-- [Kinh tế Round] Kiểm tra cửa sổ mua súng/giáp đang mở (trong BuyPhase hoặc 10 giây ân hạn đầu Round InProgress).
 local function is_buy_window_open(state)
     if state.phase == PHASE_BUY then
         return true
@@ -337,6 +346,7 @@ local function is_buy_window_open(state)
     return false
 end
 
+-- [Kho vũ khí] Chuyển bảng sở hữu vũ khí của người chơi thành mảng ID đã sắp xếp để gửi về Client qua OP_STATE_SYNC / OP_BUY.
 local function owned_weapons_array(player)
     local arr = {}
     if type(player.owned_weapons) == "table" then
@@ -353,6 +363,7 @@ local function owned_weapons_array(player)
     return arr
 end
 
+-- [Matchmaking Label] Tạo chuỗi JSON nhãn phòng (open, mode, map, phase, players, min/maxPlayers) để sync_bridge.lua lọc khi ghép trận.
 local function build_match_label(state)
     local online_count = count_table_keys(state.presences)
     local can_join = false
@@ -375,14 +386,17 @@ local function build_match_label(state)
     })
 end
 
+-- [Matchmaking Label] Cập nhật nhãn phòng hiện tại lên Nakama Match Registry sau mỗi thay đổi trạng thái hoặc số người chơi.
 local function update_label(dispatcher, state)
     pcall(dispatcher.match_label_update, build_match_label(state))
 end
 
+-- [Tính điểm] Tính điểm tổng hợp của người chơi: Round thắng x500 + Kill x100 + Assist x25.
 local function compute_player_score(p)
     return ((p.round_wins or 0) * 500) + ((p.kills or 0) * 100) + ((p.assists or 0) * 25)
 end
 
+-- [Đồng bộ trạng thái] Đóng gói danh sách snapshot toàn bộ người chơi (HP, giáp, tiền, súng, K/D/A, vị trí, đội) gửi xuống Client.
 local function build_players_snapshot(state)
     local list = {}
     for uid, p in pairs(state.players) do
@@ -413,6 +427,7 @@ local function build_players_snapshot(state)
     return list
 end
 
+-- [OP_STATE_SYNC] Phát sóng gói đồng bộ toàn bộ trạng thái trận (phase, round, đồng hồ, tỷ số đội, bảng người chơi) tới Client.
 local function broadcast_match_state(dispatcher, state, targets)
     local payload = nk.json_encode({
         phase = state.phase,
@@ -439,6 +454,7 @@ local function broadcast_match_state(dispatcher, state, targets)
     dispatcher.broadcast_message(OP_STATE_SYNC, payload, targets)
 end
 
+-- [Bảng điểm] Hàm so sánh sắp xếp thứ hạng người chơi ưu tiên theo: Round thắng -> Kills -> ít Deaths -> Assists -> Score.
 local function sort_scoreboard_comparator(a, b)
     if (a.roundWins or 0) ~= (b.roundWins or 0) then return (a.roundWins or 0) > (b.roundWins or 0) end
     if a.kills ~= b.kills then return a.kills > b.kills end
@@ -448,6 +464,7 @@ local function sort_scoreboard_comparator(a, b)
     return tostring(a.nakamaUserId) < tostring(b.nakamaUserId)
 end
 
+-- [Kiểm tra hoạt động] Xác nhận trận đấu đã có tương tác thật (qua Round 2 hoặc có kill/death/round win) trước khi ghi DB.
 local function has_match_activity(state)
     if (state.current_round or 0) > 1 then
         return true
@@ -463,6 +480,7 @@ end
 -- ============================================================================
 -- Outbox + Sync kết quả trận đấu sang ASP.NET Core GameBackend
 -- ============================================================================
+-- [Đồng bộ Kết quả & Outbox] Xác định người/đội thắng, lưu bản sao Outbox chống mất dữ liệu rồi POST sang GameBackend cập nhật MMR.
 local function save_and_push_match_result(context, match_id, state, forfeit_winner_uid, forfeit_winner_team)
     if state.result_synced or state.result_saved then
         return state.last_winner_uid, state.last_scoreboard, state.result_synced, state.last_mmr_results
@@ -645,6 +663,7 @@ local function save_and_push_match_result(context, match_id, state, forfeit_winn
     return winner_uid, scoreboard, state.result_synced, mmr_results
 end
 
+-- [Kết thúc trận] Chuyển sang PHASE_ENDED, đồng bộ MMR sang GameBackend và phát gói OP_ENDED cho toàn bộ Client hiển thị tổng kết.
 local function transition_to_ended(context, dispatcher, state, forfeit_winner_uid, forfeit_winner_team, end_reason)
     if state.phase == PHASE_ENDED then
         return
@@ -688,6 +707,7 @@ end
 -- ============================================================================
 -- Round & Economy Lifecycle Helpers
 -- ============================================================================
+-- [Vòng đời Round] Khởi tạo Round mới (PHASE_BUY): giữ súng/giáp cho người sống sót round trước, hồi 100 HP, chọn spawn mới và phát OP_RESPAWN.
 local function start_new_round(dispatcher, state, tick)
     state.current_round = (state.current_round or 0) + 1
     state.phase = PHASE_BUY
@@ -744,6 +764,7 @@ local function start_new_round(dispatcher, state, tick)
     update_label(dispatcher, state)
 end
 
+-- [Vòng đời Round] Chốt Round hiện tại (PHASE_ROUND_END): cộng điểm đội/cá nhân, tính tiền thưởng chuỗi thắng/thua và phát OP_STATE_SYNC.
 local function finish_round(context, dispatcher, state, winner_uid, winner_team, reason)
     if state.phase == PHASE_ROUND_END or state.phase == PHASE_ENDED then
         return
@@ -815,6 +836,7 @@ local function finish_round(context, dispatcher, state, winner_uid, winner_team,
     update_label(dispatcher, state)
 end
 
+-- [Luật thắng Round] Kiểm tra điều kiện loại sạch đội địch (2v2/TDM) hoặc chỉ còn 1 người sống sót (1v1) để kết thúc Round.
 local function check_round_end(context, dispatcher, state)
     if state.phase ~= PHASE_IN_PROGRESS then
         return false
@@ -875,6 +897,7 @@ local function check_round_end(context, dispatcher, state)
     return false
 end
 
+-- [Luật hết giờ Round] Khi đồng hồ 90s về 0, phân định thắng thua theo số người còn sống -> tổng HP còn lại -> Kills (hoặc Hòa).
 local function resolve_timeout_round_winner(context, dispatcher, state)
     if is_team_mode(state.game_mode) then
         local red_alive, blue_alive = 0, 0
@@ -928,6 +951,7 @@ local function resolve_timeout_round_winner(context, dispatcher, state)
     end
 end
 
+-- [Điều kiện thắng trận] Kiểm tra có đội (2v2) hoặc người chơi (1v1) nào đã đạt đủ ROUNDS_TO_WIN (5 round - FT5) chưa.
 local function has_match_winner(state)
     local target = state.rounds_to_win or ROUNDS_TO_WIN
     if is_team_mode(state.game_mode) then
@@ -946,6 +970,7 @@ end
 -- ============================================================================
 local M = {}
 
+-- [Nakama Callback 1/7] Khởi tạo trạng thái phòng đấu (mode 1v1/2v2, map, sức chứa min/max, phase Waiting, kinh tế ban đầu).
 function M.match_init(context, params)
     local p = type(params) == "table" and params or {}
     local raw_mode = (type(p.mode) == "string" and p.mode ~= "") and p.mode or p.gameMode
@@ -992,6 +1017,7 @@ function M.match_init(context, params)
     return state, TICK_RATE, build_match_label(state)
 end
 
+-- [Nakama Callback 2/7] Kiểm duyệt người chơi xin vào phòng: chặn nếu trận đã kết thúc, đã đầy người hoặc đang đánh quá Round 1 (trừ reconnect).
 function M.match_join_attempt(context, dispatcher, tick, state, presence, metadata)
     if state.phase == PHASE_ENDED then
         return state, false, "Trận đấu đã kết thúc"
@@ -1010,6 +1036,7 @@ function M.match_join_attempt(context, dispatcher, tick, state, presence, metada
     return state, true
 end
 
+-- [Nakama Callback 3/7] Thêm người chơi vào phòng, phân đội Red/Blue, cấp điểm spawn & tiền khởi điểm $1000; tự bắt đầu Round 1 khi đủ min_players.
 function M.match_join(context, dispatcher, tick, state, presences)
     state.empty_ticks = 0
 
@@ -1087,6 +1114,7 @@ function M.match_join(context, dispatcher, tick, state, presences)
     return state
 end
 
+-- [Nakama Callback 4/7] Xử lý người chơi thoát giữa trận: nếu đội/đối thủ rời hết khi đang PvP thì xử thắng forfeit (OpponentLeft) và lưu MMR.
 function M.match_leave(context, dispatcher, tick, state, presences)
     for _, p in ipairs(presences) do
         state.presences[p.user_id] = nil
@@ -1142,6 +1170,7 @@ function M.match_leave(context, dispatcher, tick, state, presences)
     return state
 end
 
+-- [Anti-Cheat Hitbox] Tính bán kính dung sai bù trễ mạng (lag compensation) dựa trên vận tốc di chuyển hiện tại của mục tiêu.
 local function lag_tolerance(target)
     local speed = math.min(target.move_speed or 0, MAX_MOVE_SPEED)
     return LAG_BASE_TOLERANCE + speed * LAG_SECONDS
@@ -1183,6 +1212,7 @@ local function rotate_by_inverse(qx, qy, qz, qw, v)
     )
 end
 
+-- [Anti-Cheat Hình học] Kiểm tra đoạn tia đạn [p0, p1] có bị hộp vật cản OBB (map_occluders.lua) chắn tầm nhìn hay không (chống bắn xuyên tường).
 local function segment_hits_box(p0, p1, box)
     local center = vec(box[1], box[2], box[3])
     local hx = math.max(0, box[4] - OCCLUDER_SHRINK)
@@ -1217,6 +1247,7 @@ local function segment_hits_box(p0, p1, box)
     return tmin < 0.98
 end
 
+-- [Anti-Cheat Wallhack] Duyệt toàn bộ khối che chắn của bản đồ để xác nhận giữa người bắn và mục tiêu có đường ngắm thẳng (Line of Sight).
 local function has_line_of_sight(map_name, p0, p1)
     local boxes = MAP_OCCLUDERS[map_name]
     if type(boxes) ~= "table" then return true end
@@ -1262,6 +1293,7 @@ local function equip_by_class(player, raw_class, tick)
     end
 end
 
+-- [Server-Authoritative Vũ khí] Xác định khẩu súng hợp lệ người chơi đang sở hữu để tra bảng sát thương chuẩn phía Server (không tin damage từ Client).
 local function resolve_attacker_weapon(player, claimed_weapon_id)
     local owned = player.owned_weapons or { fn_five_seven = true }
     local key = clean_key(claimed_weapon_id)
@@ -1297,6 +1329,7 @@ local function resolve_attacker_weapon(player, claimed_weapon_id)
     return DEFAULT_WEAPON, WEAPONS[DEFAULT_WEAPON]
 end
 
+-- [Anti-Cheat Bắn trúng] Đối chiếu gói OP_DAMAGE với lịch sử phát bắn OP_SHOOT (seq, số mục tiêu tối đa/viên, góc nón ngắm) để chặn hack bắn ảo.
 local function verify_shot_for_damage(sender_player, target, target_id, weapon, dmg_seq, dist, tick)
     sender_player.shot_history = sender_player.shot_history or {}
     sender_player.consumed_seqs = sender_player.consumed_seqs or {}
@@ -1365,6 +1398,7 @@ local function verify_shot_for_damage(sender_player, target, target_id, weapon, 
     return false, "missing_shot_record", nil
 end
 
+-- [Chat] Lọc ký tự điều khiển và cắt độ dài UTF-8 an toàn tối đa 480 byte trước khi phát tin nhắn chat.
 local function sanitize_chat(text)
     if type(text) ~= "string" then return nil end
     text = text:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
@@ -1453,6 +1487,7 @@ local function broadcast_player_equip(dispatcher, state, sender_id, weapon_id, s
     end
 end
 
+-- [Shop PvP] Gửi phản hồi riêng (OP_BUY) báo kết quả mua súng/giáp và số tiền/trang bị mới nhất cho đúng người mua.
 local function send_buy_response(dispatcher, target_presence, player, ok_flag, item_type, item_id, msg_text)
     dispatcher.broadcast_message(OP_BUY, nk.json_encode({
         ok = ok_flag,
@@ -1466,6 +1501,7 @@ local function send_buy_response(dispatcher, target_presence, player, ok_flag, i
     }), { target_presence })
 end
 
+-- [Nakama Callback 5/7 - Vòng lặp 20Hz] Điều phối vòng đời trận đấu (Waiting/Buy/InProgress/RoundEnd/Ended) và xử lý toàn bộ OpCode 1..10 từ Client.
 function M.match_loop(context, dispatcher, tick, state, messages)
     local online_count = count_table_keys(state.presences)
 
@@ -1596,7 +1632,14 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                                         string.format("Không đủ tiền! Cần $%d.", shop_entry.price))
                                 else
                                     sender_player.money = sender_player.money - shop_entry.price
-                                    sender_player.owned_weapons[item_id] = true
+                                    if item_id ~= "fn_five_seven" then
+                                        local new_owned = { fn_five_seven = true }
+                                        new_owned[item_id] = true
+                                        sender_player.owned_weapons = new_owned
+                                    else
+                                        sender_player.owned_weapons.fn_five_seven = true
+                                        sender_player.owned_weapons[item_id] = true
+                                    end
                                     equip_weapon(sender_player, item_id, tick)
                                     broadcast_player_equip(dispatcher, state, sender_id, sender_player.equipped_weapon, msg.sender)
                                     send_buy_response(dispatcher, msg.sender, sender_player, true, "weapon", item_id,
@@ -1903,6 +1946,7 @@ function M.match_loop(context, dispatcher, tick, state, messages)
     return state
 end
 
+-- [Nakama Callback 6/7] Khi server tắt hoặc hủy phòng đột ngột, kịp thời lưu/đẩy kết quả trận đấu sang GameBackend nếu đã có hoạt động.
 function M.match_terminate(context, dispatcher, tick, state, grace_seconds)
     if state ~= nil and has_match_activity(state) and not state.result_saved then
         save_and_push_match_result(context, context.match_id, state)
@@ -1910,6 +1954,7 @@ function M.match_terminate(context, dispatcher, tick, state, grace_seconds)
     return nil
 end
 
+-- [Nakama Callback 7/7] Nhận tín hiệu điều khiển ngoài (hiện giữ mặc định để đáp ứng giao diện Match Handler chuẩn Nakama).
 function M.match_signal(context, dispatcher, tick, state, data)
     return state, ""
 end

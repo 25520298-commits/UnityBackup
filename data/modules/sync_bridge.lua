@@ -19,6 +19,7 @@ end
 local GAME_BACKEND_URL = get_env_or_default("GAME_BACKEND_URL", "http://host.docker.internal:5259")
 local INTERNAL_SYNC_KEY = get_env_or_default("INTERNAL_SYNC_KEY", "")
 
+-- [Hàm tiện ích] Tính mã băm HMAC-SHA256 dạng chuỗi hex chữ thường (64 ký tự) để xác thực chữ ký từ GameBackend.
 local function hmac_sha256_hex(input, key)
     local raw = nk.hmac_sha256_hash(input, key)
     return (string.gsub(raw, ".", function(c)
@@ -33,6 +34,7 @@ assert(
     "HMAC-SHA256 self-test failed"
 )
 
+-- [Bảo mật] So sánh hai chuỗi theo thời gian hằng (constant-time) nhằm chống tấn công timing attack khi kiểm tra chữ ký.
 local function constant_time_equals(a, b)
     if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then
         return false
@@ -48,10 +50,12 @@ local function constant_time_equals(a, b)
     return diff == 0
 end
 
+-- [Before Hook - Bảo mật] Chặn mọi yêu cầu đăng nhập trực tiếp từ Client vào Nakama (Device/Email/OAuth) bằng ServerKey.
 local function before_block_direct_auth(context, payload)
     error("Direct client authentication is disabled. Please sign in via GameBackend.")
 end
 
+-- [Before Hook - Bảo mật] Xác minh chữ ký HMAC-SHA256 (backend_sig, backend_ts trong cửa sổ ±300s) từ GameBackend trước khi cấp Nakama session.
 local function before_authenticate_custom_verify_backend(context, payload)
     local env = (type(context) == "table" and type(context.env) == "table") and context.env or {}
     local sync_key = (type(env.INTERNAL_SYNC_KEY) == "string" and env.INTERNAL_SYNC_KEY ~= "")
@@ -100,6 +104,7 @@ local function extract_client_ip(context)
     return first_ip or raw_ip
 end
 
+-- [Hàm tiện ích] Giải mã payload JSON gửi vào RPC (hỗ trợ cả JSON bọc 1 lớp và JSON string bọc 2 lớp từ HTTP RPC).
 local function decode_payload(payload)
     if payload == nil or payload == "" then
         return {}
@@ -121,12 +126,14 @@ local function decode_payload(payload)
     return {}
 end
 
+-- [Bảo mật] Đảm bảo RPC chỉ được gọi từ Server-to-Server (http_key), từ chối nếu có context.user_id từ Client.
 local function assert_server_only(context)
     if context ~= nil and context.user_id ~= nil and context.user_id ~= "" then
         error("Forbidden: server-to-server RPC only")
     end
 end
 
+-- [Kết nối Nakama -> GameBackend] Gửi HTTP POST nội bộ kèm header X-Server-Key tới ASP.NET Core GameBackend và parse JSON trả về.
 local function send_to_game_backend(path, payload_table, timeout_ms)
     if INTERNAL_SYNC_KEY == "" then
         nk.logger_error("Thiếu biến môi trường INTERNAL_SYNC_KEY trong Nakama! Từ chối gọi GameBackend.")
@@ -160,6 +167,7 @@ local function send_to_game_backend(path, payload_table, timeout_ms)
     return decoded, nil
 end
 
+-- [Lưu trữ Nakama Storage] Ghi kết quả MMR trận gần nhất của từng người chơi vào collection player_progress để Client đọc được.
 local function write_player_progress_records(players)
     if type(players) ~= "table" then
         return
@@ -188,6 +196,7 @@ end
 -- ============================================================================
 -- 0. After Hook: Tự động ghi nhận IP mỗi khi người chơi Authenticate thành công
 -- ============================================================================
+-- [After Hook - Audit] Ghi nhận địa chỉ IP & port đăng nhập gần nhất của người chơi vào collection security_audit.
 local function after_authenticate_capture_ip(context, payload)
     local user_id = context.user_id
     if type(user_id) ~= "string" or user_id == "" then
@@ -225,6 +234,7 @@ end
 -- ============================================================================
 -- 1. Server -> Nakama: Nhận trạng thái tài khoản chuẩn từ GameBackend
 -- ============================================================================
+-- [RPC Server-Only] Nhận trạng thái IsActive/TokenVersion từ GameBackend; khóa tài khoản hoặc thu hồi phiên Nakama khi đổi mật khẩu/đăng xuất.
 local function rpc_sync_account_status(context, payload)
     assert_server_only(context)
 
@@ -293,6 +303,7 @@ end
 -- ============================================================================
 -- 2. Nakama -> Server -> Nakama: Xác minh trạng thái tài khoản & gửi kèm IP client
 -- ============================================================================
+-- [RPC Đồng bộ] Kéo trạng thái tài khoản mới nhất từ GameBackend (/api/internal/sync/verify-account) kèm IP client hiện tại.
 local function rpc_pull_account_from_server(context, payload)
     local data = decode_payload(payload)
     local target_uid = context.user_id
@@ -338,6 +349,7 @@ end
 -- ============================================================================
 -- 3. Server-Only RPC: Đẩy kết quả trận sang GameBackend (chặn tuyệt đối Client)
 -- ============================================================================
+-- [RPC Server-Only] Đẩy kết quả trận đấu (kèm IdempotencyKey) sang GameBackend để ghi PostgreSQL và cập nhật MMR.
 local function rpc_submit_match_to_server(context, payload)
     assert_server_only(context)
 
@@ -373,6 +385,7 @@ end
 -- ============================================================================
 -- 4. Server-Only RPC: Retry hàng đợi Outbox pending_match_results
 -- ============================================================================
+-- [RPC Server-Only - Outbox] Quét tối đa maxBatch trận đấu bị lỗi đồng bộ trước đó trong collection failed_match_sync và gửi lại sang GameBackend.
 local function rpc_retry_pending_match_results(context, payload)
     assert_server_only(context)
 
@@ -441,6 +454,7 @@ end
 -- ============================================================================
 -- 5. Client -> Nakama: Đọc / khởi tạo trang bị mặc định của người chơi
 -- ============================================================================
+-- [RPC Client] Đọc trang bị mặc định của người chơi trong Nakama Storage; nếu chưa có thì khởi tạo bộ vũ khí khởi đầu.
 local function rpc_get_loadout(context, payload)
     if type(context.user_id) ~= "string" or context.user_id == "" then
         error("Unauthorized: missing user_id")
@@ -498,6 +512,7 @@ local MODE_LIMITS = {
     Ranked = { default_min = 2, max_players = 2, fixed_max = false }
 }
 
+-- [Matchmaking] Chuẩn hóa tên chế độ chơi hợp lệ (1v1, 2v2, deathmatch, TDM, FFA, Ranked), mặc định về "1v1".
 local function sanitize_game_mode(raw)
     if type(raw) ~= "string" or raw == "" then
         return "1v1"
@@ -509,6 +524,7 @@ end
 local PVP_MAP_POOL = { "Map1", "Map_DesertArena" }
 local _random_seeded = false
 
+-- [Matchmaking] Chọn ngẫu nhiên một bản đồ PvP trong danh sách PVP_MAP_POOL (Map1 hoặc Map_DesertArena).
 local function pick_random_pvp_map()
     if not _random_seeded then
         math.randomseed(os.time())
@@ -518,6 +534,7 @@ local function pick_random_pvp_map()
     return PVP_MAP_POOL[math.random(1, #PVP_MAP_POOL)]
 end
 
+-- [Matchmaking] Trích xuất tên bản đồ thực tế từ chuỗi JSON label của một phòng trận đang mở.
 local function extract_map_from_label(lbl, fallback_map)
     if type(lbl) == "string" and lbl ~= "" then
         local ok, decoded = pcall(nk.json_decode, lbl)
@@ -528,6 +545,7 @@ local function extract_map_from_label(lbl, fallback_map)
     return fallback_map
 end
 
+-- [Matchmaking] Kiểm tra và lọc tên bản đồ hợp lệ (chống ký tự lạ / vượt quá 32 ký tự), mặc định "Random".
 local function sanitize_map_name(raw)
     if type(raw) ~= "string" or raw == "" then
         return "Random"
@@ -547,6 +565,7 @@ local MATCH_RPC_COOLDOWN_SEC = 3
 local MAX_CONCURRENT_MATCHES = 30
 local RATE_LIMIT_COLLECTION = "rate_limit"
 
+-- [Chống spam Matchmaking] Giới hạn mỗi người chơi chỉ được gọi RPC tìm trận tối đa 1 lần mỗi 3 giây.
 local function enforce_match_rpc_rate_limit(user_id)
     local now = os.time()
     local ok_read, records = pcall(nk.storage_read, {
@@ -577,6 +596,7 @@ local function enforce_match_rpc_rate_limit(user_id)
     })
 end
 
+-- [RPC Client - Matchmaking] Tìm phòng đang mở khớp chế độ (1v1 = 2P, 2v2 = 4P) hoặc tạo phòng fps_match mới (có tách biệt Solo Test 1P & giới hạn 30 phòng).
 local function rpc_find_or_create_fps_match(context, payload)
     if type(context.user_id) ~= "string" or context.user_id == "" then
         error("Unauthorized: missing user_id")
