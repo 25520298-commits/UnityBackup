@@ -232,6 +232,14 @@ local function clamp(v, min_v, max_v)
     return v
 end
 
+local function round2(v)
+    return math.floor(v * 100 + 0.5) / 100
+end
+
+local function round3(v)
+    return math.floor(v * 1000 + 0.5) / 1000
+end
+
 -- [Tiện ích] Đếm tổng số phần tử/khóa hiện có trong một bảng Lua (dùng đếm người chơi đang online).
 local function count_table_keys(tbl)
     local n = 0
@@ -1667,32 +1675,39 @@ function M.match_loop(context, dispatcher, tick, state, messages)
                         local dist = distance_3d(sender_player.pos, { x = new_x, y = new_y, z = new_z })
 
                         if dist <= max_dist or dt_sec > 2.0 then
+                            local prev_pos = sender_player.pos or {}
                             local sanitized = {
                                 userId = sender_id,
-                                x = new_x,
-                                y = new_y,
-                                z = new_z,
-                                qx = is_finite_number(pos.qx) and pos.qx or 0,
-                                qy = is_finite_number(pos.qy) and pos.qy or 0,
-                                qz = is_finite_number(pos.qz) and pos.qz or 0,
-                                qw = is_finite_number(pos.qw) and pos.qw or 1,
-                                vx = is_finite_number(pos.vx) and clamp(pos.vx, -60, 60) or 0,
-                                vy = is_finite_number(pos.vy) and clamp(pos.vy, -85, 60) or 0,
-                                vz = is_finite_number(pos.vz) and clamp(pos.vz, -60, 60) or 0,
-                                ry = is_finite_number(pos.ry) and pos.ry or 0,
-                                t = is_finite_number(pos.t) and pos.t or 0
+                                x = round2(new_x),
+                                y = round2(new_y),
+                                z = round2(new_z),
+                                qx = round3(is_finite_number(pos.qx) and pos.qx or 0),
+                                qy = round3(is_finite_number(pos.qy) and pos.qy or 0),
+                                qz = round3(is_finite_number(pos.qz) and pos.qz or 0),
+                                qw = round3(is_finite_number(pos.qw) and pos.qw or 1),
+                                vx = round2(is_finite_number(pos.vx) and clamp(pos.vx, -60, 60) or 0),
+                                vy = round2(is_finite_number(pos.vy) and clamp(pos.vy, -85, 60) or 0),
+                                vz = round2(is_finite_number(pos.vz) and clamp(pos.vz, -60, 60) or 0),
+                                ry = round2(is_finite_number(pos.ry) and pos.ry or 0),
+                                t = round2(is_finite_number(pos.t) and pos.t or 0)
                             }
                             local inst_speed = (dt_sec <= 2.0) and math.min(dist / dt_sec, MAX_MOVE_SPEED) or 0
                             sender_player.move_speed = 0.6 * (sender_player.move_speed or 0) + 0.4 * inst_speed
                             sender_player.pos = sanitized
                             sender_player.last_move_tick = tick
 
-                            local targets = {}
-                            for uid, pres in pairs(state.presences) do
-                                if uid ~= sender_id then table.insert(targets, pres) end
-                            end
-                            if #targets > 0 then
-                                dispatcher.broadcast_message(OP_MOVE, nk.json_encode(sanitized), targets, msg.sender)
+                            local yaw_delta = math.abs((sanitized.ry or 0) - (prev_pos.ry or 0))
+                            local is_idle_move = dist < 0.02 and yaw_delta < 0.8 and math.abs(sanitized.vx) < 0.1 and math.abs(sanitized.vz) < 0.1
+                            local since_bcast = tick - (sender_player.last_move_broadcast_tick or -100)
+                            if not is_idle_move or since_bcast >= 10 then
+                                sender_player.last_move_broadcast_tick = tick
+                                local targets = {}
+                                for uid, pres in pairs(state.presences) do
+                                    if uid ~= sender_id then table.insert(targets, pres) end
+                                end
+                                if #targets > 0 then
+                                    dispatcher.broadcast_message(OP_MOVE, nk.json_encode(sanitized), targets, msg.sender)
+                                end
                             end
                         end
                     end

@@ -562,7 +562,7 @@ local function sanitize_map_name(raw)
 end
 
 local MATCH_RPC_COOLDOWN_SEC = 3
-local MAX_CONCURRENT_MATCHES = 30
+local MAX_CONCURRENT_MATCHES = 80
 local RATE_LIMIT_COLLECTION = "rate_limit"
 
 -- [Chống spam Matchmaking] Giới hạn mỗi người chơi chỉ được gọi RPC tìm trận tối đa 1 lần mỗi 3 giây.
