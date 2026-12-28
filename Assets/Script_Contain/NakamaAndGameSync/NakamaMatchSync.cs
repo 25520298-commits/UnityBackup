@@ -108,6 +108,7 @@ namespace GameClient.Networking
             ClearAllRemotePlayers();
         }
 
+    /// <summary>Đăng ký lắng nghe các sự kiện Match/Socket từ Singleton NakamaManager.</summary>
         private void BindToNakamaManager()
         {
             var manager = NakamaManager.EnsureInstance();
@@ -139,6 +140,7 @@ namespace GameClient.Networking
 
         // ==================== 1. KẾT NỐI & VÀO TRẬN QUA NakamaManager ====================
 
+    /// <summary>Khôi phục session từ chuỗi nakamaAuthToken và kết nối vào phòng đấu mặc định.</summary>
         public Task<bool> ConnectAndJoinMatchAsync(string nakamaAuthToken, string nakamaRefreshToken = "")
         {
             if (string.IsNullOrWhiteSpace(nakamaAuthToken))
@@ -151,6 +153,7 @@ namespace GameClient.Networking
             return ConnectAndJoinMatchAsync(session);
         }
 
+        /// <summary>Kết nối Socket Nakama (nếu chưa mở) và tự động tìm/vào trận theo defaultMode &amp; defaultMapName.</summary>
         public async Task<bool> ConnectAndJoinMatchAsync(ISession session)
         {
             if (session == null)
@@ -198,6 +201,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Rời phòng đấu hiện tại trên Nakama và hủy toàn bộ nhân vật đối thủ (RemotePlayer) trong Scene.</summary>
         public async Task LeaveMatchAndCloseSocketAsync()
         {
             if (NakamaManager.Instance != null)
@@ -216,6 +220,7 @@ namespace GameClient.Networking
             _hasLastSentPosition = false;
         }
 
+        /// <summary>Gửi tọa độ chân, góc xoay quaternion và vận tốc của Local Player lên Server ở tần số 20Hz (OP_MOVE = 1).</summary>
         private void TickSendLocalMove20Hz()
         {
             if (!IsInMatch || localPlayerTransform == null)
@@ -295,6 +300,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Gửi báo cáo bắn trúng đối thủ (OP_DMG = 3) kèm weaponId, isHeadshot và số thứ tự phát bắn seq để Server kiểm duyệt.</summary>
         public async Task SendDamageAsync(string targetUserId, int damage, bool isHeadshot = false, string weaponId = "rifle", int seq = 0)
         {
             if (!IsInMatch)
@@ -329,6 +335,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Gửi sự kiện nổ súng (OP_SHOOT = 2) gồm điểm nòng súng, hướng bắn và seq để Server đồng bộ đường đạn và chống hack bắn ảo.</summary>
         public async Task SendShootAsync(Vector3 origin, Vector3 direction, string weaponId = "rifle", int seq = 0)
         {
             if (!IsInMatch || NakamaManager.Instance == null)
@@ -359,6 +366,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Gửi tin nhắn chat trong trận (OP_CHAT = 8) theo kênh "all" hoặc "team" (2v2), tự lọc xuống dòng và giới hạn 160 ký tự.</summary>
         public async Task SendChatAsync(string text, string channel = "all")
         {
             if (!IsInMatch || NakamaManager.Instance == null || string.IsNullOrWhiteSpace(text))
@@ -404,6 +412,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Gửi yêu cầu mua súng hoặc giáp (OP_BUY = 9) lên Server kiểm tra tiền và cửa sổ BuyPhase.</summary>
         public async Task SendBuyRequestAsync(string itemType, string itemId)
         {
             if (!IsInMatch || NakamaManager.Instance == null)
@@ -463,6 +472,7 @@ namespace GameClient.Networking
             OnMatchError?.Invoke(errorMessage);
         }
 
+        /// <summary>Xử lý sự kiện người chơi khác vào/rời phòng (IMatchPresenceEvent) để spawn hoặc hủy mô hình RemotePlayer.</summary>
         private void HandleMatchPresence(IMatchPresenceEvent presenceEvent)
         {
             if (presenceEvent == null)
@@ -494,6 +504,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Bộ định tuyến trung tâm giải mã mọi OpCode (1..10) nhận từ Nakama Server và phát sự kiện tới HUD/Gameplay.</summary>
         private void HandleMatchState(IMatchState matchState)
         {
             if (matchState == null || matchState.State == null || matchState.State.Length == 0)
@@ -581,6 +592,7 @@ namespace GameClient.Networking
 
         // ==================== 4. NỘI SUY VỊ TRÍ ĐỐI THỦ ====================
 
+        /// <summary>Nhận gói OP_MOVE từ đối thủ, kiểm tra tọa độ hợp lệ chống NaN/OOB và cập nhật mục tiêu nội suy (Lerp/Slerp).</summary>
         private void ApplyRemoteMovePacket(string senderUserId, string json)
         {
             var move = JsonUtility.FromJson<MovePayload>(json);
@@ -641,6 +653,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Xử lý gói OP_RESPAWN cho cả Local Player và Remote Player: dịch chuyển an toàn về điểm spawn đội và đồng bộ HP/Giáp/Súng.</summary>
         private void ApplyRemoteRespawn(RespawnPayload respawn)
         {
             if (respawn == null || string.IsNullOrEmpty(respawn.userId))
@@ -717,6 +730,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Quy đổi tọa độ spawn từ Server sang điểm SpawnPointMarker chuẩn trên mặt sàn của Scene (chống rơi xuyên sàn/OOB).</summary>
         public void ResolveSpawnPose(
             int spawnIndex,
             string team,
@@ -830,6 +844,7 @@ namespace GameClient.Networking
             return _remotePlayers.TryGetValue(userId, out var remote) ? remote.Transform : null;
         }
 
+        /// <summary>Nội suy vị trí và góc quay mượt mà (kèm ngoại suy ngắn tối đa 0.10s theo vận tốc) cho tất cả RemotePlayer mỗi frame.</summary>
         private void InterpolateRemotePlayers()
         {
             if (_remotePlayers.Count == 0)

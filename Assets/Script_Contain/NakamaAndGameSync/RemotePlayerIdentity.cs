@@ -160,6 +160,7 @@ public class RemotePlayerIdentity : MonoBehaviour
         if (_armorVisual != null)
             _armorVisual.SetArmorState(0, maxArmor, false);
 
+        ApplyTeamVisual();
         SetEquippedWeapon("fn_five_seven");
 
         if (createOverheadHud)
@@ -267,7 +268,18 @@ public class RemotePlayerIdentity : MonoBehaviour
                 floatingWeapon.SetDeadState(false);
         }
 
+        ApplyTeamVisual();
         RefreshOverheadHud();
+    }
+
+    private void ApplyTeamVisual()
+    {
+        if (visualController == null) return;
+        bool isTeamMode = (GameClient.Networking.MatchGameplayBridge.ActiveInstance != null &&
+                           GameClient.Networking.MatchGameplayBridge.ActiveInstance.IsTeamMode) ||
+                          string.Equals(team, "Red", System.StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(team, "Blue", System.StringComparison.OrdinalIgnoreCase);
+        visualController.SetTeamVisual(team, isTeamMode);
     }
 
     /// <summary>

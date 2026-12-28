@@ -22,6 +22,8 @@ public class WeaponInventory : MonoBehaviour
 
     public WeaponData CurrentWeapon { get; private set; }
     public WeaponData PreviousWeapon { get; private set; }
+    public WeaponData PrimaryWeapon { get; private set; }
+    public WeaponData SecondaryWeapon { get; private set; }
     public int CurrentMoney => currentMoney;
     public int CurrentArmor => _getHit != null ? _getHit.CurrentArmor : 0;
 
@@ -29,6 +31,7 @@ public class WeaponInventory : MonoBehaviour
     public event Action<int> OnMoneyChanged;
 
     private readonly HashSet<string> _ownedWeaponIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private float _nextScrollSwitchTime;
 
     private Shooting _shooting;
     private Controller _controller;
@@ -67,12 +70,25 @@ public class WeaponInventory : MonoBehaviour
                 defaultWeapon = starterPistol;
         }
 
+        SecondaryWeapon = FindWeaponById("fn_five_seven");
+        if (SecondaryWeapon == null && availableWeapons != null)
+        {
+            for (int i = 0; i < availableWeapons.Count; i++)
+            {
+                if (IsPistol(availableWeapons[i]))
+                {
+                    SecondaryWeapon = availableWeapons[i];
+                    break;
+                }
+            }
+        }
+
         if (defaultWeapon == null && availableWeapons.Count > 0)
             defaultWeapon = availableWeapons[0];
 
         if (defaultWeapon != null)
         {
-            _ownedWeaponIds.Add(NormalizeWeaponKey(defaultWeapon));
+            AssignSlotAndSyncOwnedSet(defaultWeapon);
             if (_shooting != null)
             {
                 CurrentWeapon = defaultWeapon;
@@ -103,25 +119,29 @@ public class WeaponInventory : MonoBehaviour
         if (_matchBridge != null && _matchBridge.MatchEnded)
             return;
 
-        for (int i = 0; i < 6 && i < availableWeapons.Count; i++)
+        float scroll = Input.mouseScrollDelta.y;
+        if (Mathf.Abs(scroll) > 0.01f && Time.unscaledTime >= _nextScrollSwitchTime)
         {
-            if (Input.GetKeyDown(KeyCode.Alpha1 + i))
+            if (PrimaryWeapon != null && SecondaryWeapon != null)
             {
-                WeaponData target = availableWeapons[i];
-                if (target != null && target != CurrentWeapon)
+                WeaponData next = (CurrentWeapon == PrimaryWeapon) ? SecondaryWeapon : PrimaryWeapon;
+                if (next != null && next != CurrentWeapon)
                 {
-                    if (IsPvPMode)
-                    {
-                        if (IsWeaponOwned(target) || CanOpenPvPBuyWindow())
-                            TryBuyAndEquip(target, out _);
-                    }
-                    else
-                    {
-                        TryBuyAndEquip(target, out _);
-                    }
+                    _nextScrollSwitchTime = Time.unscaledTime + 0.12f;
+                    EquipWeaponLocalOnly(next);
                 }
-                break;
             }
+        }
+
+        if (Input.GetKeyDown(KeyCode.Alpha1))
+        {
+            if (PrimaryWeapon != null && CurrentWeapon != PrimaryWeapon)
+                EquipWeaponLocalOnly(PrimaryWeapon);
+        }
+        else if (Input.GetKeyDown(KeyCode.Alpha2))
+        {
+            if (SecondaryWeapon != null && CurrentWeapon != SecondaryWeapon)
+                EquipWeaponLocalOnly(SecondaryWeapon);
         }
     }
 
@@ -160,16 +180,45 @@ public class WeaponInventory : MonoBehaviour
 
         if (ownedWeaponIds != null && ownedWeaponIds.Length > 0)
         {
-            _ownedWeaponIds.Clear();
+            WeaponData newPrimary = null;
+            WeaponData newSecondary = null;
+            string eqTrimmed = string.IsNullOrWhiteSpace(equippedWeaponId) ? string.Empty : equippedWeaponId.Trim();
+
             for (int i = 0; i < ownedWeaponIds.Length; i++)
             {
-                if (!string.IsNullOrWhiteSpace(ownedWeaponIds[i]))
-                    _ownedWeaponIds.Add(ownedWeaponIds[i].Trim());
+                if (string.IsNullOrWhiteSpace(ownedWeaponIds[i]))
+                    continue;
+
+                WeaponData found = FindWeaponById(ownedWeaponIds[i].Trim());
+                if (found == null)
+                    continue;
+
+                if (IsPistol(found))
+                {
+                    newSecondary = found;
+                }
+                else
+                {
+                    if (newPrimary == null || string.Equals(NormalizeWeaponKey(found), eqTrimmed, StringComparison.OrdinalIgnoreCase))
+                        newPrimary = found;
+                }
             }
+
+            if (newSecondary == null)
+                newSecondary = FindWeaponById("fn_five_seven") ?? SecondaryWeapon;
+
+            PrimaryWeapon = newPrimary;
+            SecondaryWeapon = newSecondary;
+            RebuildOwnedWeaponSet();
         }
-        else if (defaultWeapon != null)
+        else
         {
-            _ownedWeaponIds.Add(NormalizeWeaponKey(defaultWeapon));
+            if (SecondaryWeapon == null)
+                SecondaryWeapon = FindWeaponById("fn_five_seven");
+            if (defaultWeapon != null)
+                AssignSlotAndSyncOwnedSet(defaultWeapon);
+            else
+                RebuildOwnedWeaponSet();
         }
 
         if (!string.IsNullOrWhiteSpace(equippedWeaponId))
@@ -202,11 +251,12 @@ public class WeaponInventory : MonoBehaviour
             return false;
         }
 
+        string key = NormalizeWeaponKey(weapon);
+        bool alreadyOwned = _ownedWeaponIds.Contains(key);
+        WeaponData oldPrimary = PrimaryWeapon;
+
         if (IsPvPMode)
         {
-            string key = NormalizeWeaponKey(weapon);
-            bool alreadyOwned = _ownedWeaponIds.Contains(key);
-
             if (!alreadyOwned && !CanOpenPvPBuyWindow())
             {
                 feedback = "Đã hết giờ mua trang bị.";
@@ -222,22 +272,30 @@ public class WeaponInventory : MonoBehaviour
             if (!alreadyOwned)
             {
                 currentMoney -= weapon.price;
-                _ownedWeaponIds.Add(key);
+                AssignSlotAndSyncOwnedSet(weapon);
                 if (_healthBar != null) _healthBar.SetMoney(currentMoney);
                 OnMoneyChanged?.Invoke(currentMoney);
             }
 
             EquipWeaponLocalOnly(weapon);
-            if (_matchBridge == null)
-                _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
-            if (_matchBridge != null)
-                _ = _matchBridge.RequestServerBuyAsync("weapon", key);
+            if (!alreadyOwned)
+            {
+                if (_matchBridge == null)
+                    _matchBridge = FindFirstObjectByType<GameClient.Networking.MatchGameplayBridge>();
+                if (_matchBridge != null)
+                    _ = _matchBridge.RequestServerBuyAsync("weapon", key);
+            }
 
-            feedback = alreadyOwned ? $"Đã chuyển sang {weapon.weaponName}." : $"Đã mua {weapon.weaponName} · −${weapon.price:N0}";
+            if (alreadyOwned)
+                feedback = $"Đã chuyển sang {weapon.weaponName}.";
+            else if (!IsPistol(weapon) && oldPrimary != null && oldPrimary != weapon)
+                feedback = $"Đã mua {weapon.weaponName} (thay {oldPrimary.weaponName}) · -${weapon.price:N0}";
+            else
+                feedback = $"Đã mua {weapon.weaponName} · -${weapon.price:N0}";
             return true;
         }
 
-        if (!freeTrainingMode)
+        if (!freeTrainingMode && !alreadyOwned)
         {
             if (currentMoney < weapon.price)
             {
@@ -249,9 +307,11 @@ public class WeaponInventory : MonoBehaviour
             OnMoneyChanged?.Invoke(currentMoney);
         }
 
-        _ownedWeaponIds.Add(NormalizeWeaponKey(weapon));
+        AssignSlotAndSyncOwnedSet(weapon);
         EquipWeaponLocalOnly(weapon);
-        feedback = $"Đã trang bị: {weapon.weaponName}";
+        feedback = (!IsPistol(weapon) && oldPrimary != null && oldPrimary != weapon)
+            ? $"Đã trang bị: {weapon.weaponName} (thay {oldPrimary.weaponName})"
+            : $"Đã trang bị: {weapon.weaponName}";
         return true;
     }
 
@@ -396,6 +456,42 @@ public class WeaponInventory : MonoBehaviour
             }
         }
         return null;
+    }
+
+    public static bool IsPistol(WeaponData weapon)
+    {
+        if (weapon == null) return false;
+        return weapon.category == WeaponCategory.Pistols
+            || string.Equals(NormalizeWeaponKey(weapon), "fn_five_seven", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void AssignSlotAndSyncOwnedSet(WeaponData weapon)
+    {
+        if (weapon == null) return;
+
+        if (IsPistol(weapon))
+            SecondaryWeapon = weapon;
+        else
+            PrimaryWeapon = weapon;
+
+        RebuildOwnedWeaponSet();
+    }
+
+    private void RebuildOwnedWeaponSet()
+    {
+        _ownedWeaponIds.Clear();
+        if (SecondaryWeapon != null)
+        {
+            string secKey = NormalizeWeaponKey(SecondaryWeapon);
+            if (!string.IsNullOrWhiteSpace(secKey))
+                _ownedWeaponIds.Add(secKey);
+        }
+        if (PrimaryWeapon != null)
+        {
+            string priKey = NormalizeWeaponKey(PrimaryWeapon);
+            if (!string.IsNullOrWhiteSpace(priKey))
+                _ownedWeaponIds.Add(priKey);
+        }
     }
 
     private static string NormalizeWeaponKey(WeaponData weapon)

@@ -70,6 +70,7 @@ public class LeaderboardPanelController : MonoBehaviour
         }
     }
 
+    /// <summary>Mở bảng xếp hạng, đặt lên lớp hiển thị trên cùng và gọi API làm mới dữ liệu Top 20.</summary>
     public void Open()
     {
         if (panelRoot == null)
@@ -94,6 +95,7 @@ public class LeaderboardPanelController : MonoBehaviour
         else Open();
     }
 
+    /// <summary>Chuyển chế độ xem bảng xếp hạng giữa "1v1" và "2v2" rồi tải lại danh sách từ GameBackend.</summary>
     public void SelectMode(string mode)
     {
         string next = string.IsNullOrWhiteSpace(mode) ? "1v1" : mode.Trim();
@@ -177,6 +179,7 @@ public class LeaderboardPanelController : MonoBehaviour
             tdmTabBg.color = is1v1 ? ColTabInactive : ColTabActive;
     }
 
+    /// <summary>Coroutine gửi HTTP GET /api/game/leaderboard?queueType=...&amp;limit=20 (kèm Bearer JWT) và đổ dữ liệu lên bảng cuộn.</summary>
     private IEnumerator FetchLeaderboardRoutine(string mode)
     {
         ClearSpawnedRows();
@@ -327,6 +330,7 @@ public class LeaderboardPanelController : MonoBehaviour
         statusText.gameObject.SetActive(visible);
     }
 
+    /// <summary>Suy ra endpoint /api/game/leaderboard từ địa chỉ AuthManager.backendUrl (hoặc ServerConfigLoader) đang hoạt động.</summary>
     private static string BuildLeaderboardEndpoint()
     {
         string raw = AuthManager.Instance != null && !string.IsNullOrWhiteSpace(AuthManager.Instance.backendUrl)

@@ -4,6 +4,10 @@ using System.Collections;
 using System.Text;
 using PlayFab;
 
+/// <summary>
+/// Singleton quản lý phiên xác thực phía Unity Client: gọi REST API tới GameBackend (/api/Auth/*),
+/// lưu trữ JWT, RefreshToken, NakamaToken, PlayFabId xuyên suốt các Scene bằng DontDestroyOnLoad.
+/// </summary>
 public class AuthManager : MonoBehaviour
 {
     public static AuthManager Instance { get; private set; }
@@ -23,6 +27,7 @@ public class AuthManager : MonoBehaviour
     public string backendUrl = "http://localhost:5259/api/Auth";
     private const int RequestTimeoutSeconds = 10;
 
+    /// <summary>Khởi tạo Singleton AuthManager, giữ tồn tại qua các Scene và tự nạp backendUrl từ server_config.json.</summary>
     void Awake()
     {
         if (Instance != null && Instance != this) { Destroy(gameObject); return; }
@@ -32,11 +37,13 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== 1. ĐĂNG NHẬP ====================
+    /// <summary>Gửi yêu cầu đăng nhập (POST /api/Auth/login) tới GameBackend và trả kết quả về callback onSuccess/onError.</summary>
     public void Login(string email, string password, System.Action<string> onError, System.Action onSuccess)
     {
         StartCoroutine(LoginRoutine(email, password, onError, onSuccess));
     }
 
+    /// <summary>Coroutine gọi POST /api/Auth/login, phân tích JWT + NakamaToken + PlayFabId và lưu trạng thái đăng nhập.</summary>
     IEnumerator LoginRoutine(string email, string password, System.Action<string> onError, System.Action onSuccess)
     {
         var loginData = new LoginRequestDTO { Email = email, Password = password };
@@ -102,11 +109,13 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== 2. ĐĂNG KÝ ====================
+    /// <summary>Gửi yêu cầu đăng ký tài khoản mới (POST /api/Auth/register) với email, mật khẩu và tên hiển thị.</summary>
     public void Register(string email, string password, string username, System.Action<string> onSuccess, System.Action<string> onError)
     {
         StartCoroutine(RegisterRoutine(email, password, username, onSuccess, onError));
     }
 
+    /// <summary>Coroutine gọi POST /api/Auth/register và xử lý mã phản hồi (bao gồm 429 Rate Limit).</summary>
     IEnumerator RegisterRoutine(string email, string password, string username, System.Action<string> onSuccess, System.Action<string> onError)
     {
         var registerData = new RegisterRequestDTO { Email = email, Password = password, Username = username };
@@ -144,11 +153,13 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== 3. QUÊN MẬT KHẨU (BƯỚC 1: GỬI MÃ VỀ EMAIL) ====================
+    /// <summary>Bước 1 khôi phục mật khẩu: gửi yêu cầu POST /api/Auth/forgot-password để server gửi mã OTP 6 số về email.</summary>
     public void ForgotPassword(string email, System.Action<string> onSuccess, System.Action<string> onError)
     {
         StartCoroutine(ForgotRoutine(email, onSuccess, onError));
     }
 
+    /// <summary>Coroutine gửi email khôi phục mật khẩu tới GameBackend (tự in devToken ở Console nếu server chạy chế độ Dev).</summary>
     IEnumerator ForgotRoutine(string email, System.Action<string> onSuccess, System.Action<string> onError)
     {
         var forgotData = new ForgotPasswordRequestDTO { Email = email };
@@ -189,6 +200,7 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== 4. ĐẶT LẠI MẬT KHẨU (BƯỚC 2: KIỂM TRA MÃ & ĐỔI MẬT KHẨU) ====================
+    /// <summary>Bước 2 khôi phục mật khẩu: gửi email + mã OTP + mật khẩu mới tới POST /api/Auth/reset-password.</summary>
     public void ResetPassword(string email, string token, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
     {
         if (string.IsNullOrWhiteSpace(token))
@@ -199,6 +211,7 @@ public class AuthManager : MonoBehaviour
         StartCoroutine(ResetPasswordRoutine(email, token, newPassword, onSuccess, onError));
     }
 
+    /// <summary>Coroutine gọi POST /api/Auth/reset-password để xác thực mã OTP và cập nhật mật khẩu mới trên PostgreSQL.</summary>
     IEnumerator ResetPasswordRoutine(string email, string token, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
     {
         var resetData = new ResetPasswordRequestDTO
@@ -241,6 +254,7 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== 5. ĐỔI MẬT KHẨU KHI ĐÃ ĐĂNG NHẬP (YÊU CẦU JWT) ====================
+    /// <summary>Đổi mật khẩu cho tài khoản đang đăng nhập bằng Bearer JWT (POST /api/Auth/change-password).</summary>
     public void ChangePassword(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
     {
         if (string.IsNullOrEmpty(JwtToken))
@@ -251,6 +265,7 @@ public class AuthManager : MonoBehaviour
         StartCoroutine(ChangePasswordRoutine(oldPassword, newPassword, onSuccess, onError));
     }
 
+    /// <summary>Coroutine đính kèm header Authorization: Bearer &lt;JwtToken&gt; gửi yêu cầu đổi mật khẩu sang GameBackend.</summary>
     IEnumerator ChangePasswordRoutine(string oldPassword, string newPassword, System.Action<string> onSuccess, System.Action<string> onError)
     {
         var changeData = new ChangePasswordRequestDTO { OldPassword = oldPassword, NewPassword = newPassword };
@@ -283,6 +298,7 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== 6. ĐĂNG XUẤT ====================
+    /// <summary>Đăng xuất toàn bộ phiên phía Client: xóa JWT/NakamaToken/PlayFab credentials và ngắt WebSocket Nakama.</summary>
     public void Logout()
     {
         IsLoggedIn = false;
@@ -313,6 +329,7 @@ public class AuthManager : MonoBehaviour
     }
 
     // ==================== HÀM PHỤ TRỢ PARSE JSON AN TOÀN ====================
+    /// <summary>Parse chuỗi JSON phản hồi lỗi/thành công từ GameBackend một cách an toàn, không ném ngoại lệ nếu JSON lỗi.</summary>
     private ServerMessageDTO TryParseServerMessage(string json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;

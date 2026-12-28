@@ -207,6 +207,7 @@ public class InMatchChatController : MonoBehaviour
         return true;
     }
 
+    /// <summary>Mở khung nhập chat trong trận, mở khóa con trỏ chuột và tạm tắt xoay camera.</summary>
     private void OpenChat()
     {
         IsChatOpen = true;
@@ -245,6 +246,7 @@ public class InMatchChatController : MonoBehaviour
         RefreshHintText();
     }
 
+    /// <summary>Đóng khung nhập chat; nếu nhấn Enter thì gửi tin nhắn qua NakamaMatchSync.SendChatAsync (kênh all hoặc team trong 2v2).</summary>
     private void CloseChat(bool sendCurrentText)
     {
         string pendingText = (sendCurrentText && chatInputField != null) ? chatInputField.text : string.Empty;
@@ -323,6 +325,7 @@ public class InMatchChatController : MonoBehaviour
         }
     }
 
+    /// <summary>Nhận gói OP_CHAT từ Server, bọc &lt;noparse&gt; chống tiêm rich-text tag và hiển thị kèm nhãn [TEAM] nếu là chat nội bộ đội.</summary>
     private void HandleChatReceived(NakamaMatchSync.ChatPayload payload)
     {
         if (payload == null || string.IsNullOrWhiteSpace(payload.text))

@@ -62,6 +62,18 @@ public class SweetPotatoVisualController : MonoBehaviour
     private Coroutine _deathCoroutine;
     private static Material _cachedParticleMat;
 
+    private GameObject _teamRingGo;
+    private GameObject _teamBandGo;
+    private Renderer _teamRingRenderer;
+    private Renderer _teamBandRenderer;
+    private Material _teamRingMat;
+    private Material _teamBandMat;
+    private bool _teamVisualActive;
+    private string _activeTeamName = string.Empty;
+
+    private static readonly Color TeamRedColor = new Color(0.949f, 0.478f, 0.404f, 1f);
+    private static readonly Color TeamBlueColor = new Color(0.380f, 0.824f, 0.776f, 1f);
+
     private void Awake()
     {
         _mpb = new MaterialPropertyBlock();
@@ -211,6 +223,8 @@ public class SweetPotatoVisualController : MonoBehaviour
         if (IsDead) return;
         IsDead = true;
         StopRunDust();
+        if (_teamRingGo != null)
+            _teamRingGo.SetActive(false);
 
         if (_flashCoroutine != null)
         {
@@ -262,6 +276,119 @@ public class SweetPotatoVisualController : MonoBehaviour
             {
                 if (flashRenderers[i] != null)
                     flashRenderers[i].enabled = true;
+            }
+        }
+
+        if (_teamVisualActive)
+            SetTeamVisual(_activeTeamName, true);
+    }
+
+    /// <summary>
+    /// Hiển thị vòng sáng chân và đai màu đội (Red/Blue) khi chơi chế độ đồng đội (2v2/TDM).
+    /// Tự ẩn ở chế độ 1v1 / Solo để giữ nguyên tạo hình gốc.
+    /// </summary>
+    public void SetTeamVisual(string teamName, bool isTeamMode)
+    {
+        bool isRed = isTeamMode && string.Equals(teamName, "Red", System.StringComparison.OrdinalIgnoreCase);
+        bool isBlue = isTeamMode && string.Equals(teamName, "Blue", System.StringComparison.OrdinalIgnoreCase);
+
+        if (!isRed && !isBlue)
+        {
+            _teamVisualActive = false;
+            _activeTeamName = string.Empty;
+            if (_teamRingGo != null) _teamRingGo.SetActive(false);
+            if (_teamBandGo != null) _teamBandGo.SetActive(false);
+            return;
+        }
+
+        _teamVisualActive = true;
+        _activeTeamName = isRed ? "Red" : "Blue";
+        Color col = isRed ? TeamRedColor : TeamBlueColor;
+
+        EnsureTeamVisualObjects();
+
+        if (_teamRingMat != null)
+        {
+            _teamRingMat.SetColor(BaseColorProp, new Color(col.r, col.g, col.b, 0.85f));
+            _teamRingMat.SetColor(ColorProp, new Color(col.r, col.g, col.b, 0.85f));
+            if (_teamRingMat.HasProperty(EmissionColorProp))
+                _teamRingMat.SetColor(EmissionColorProp, col * 1.15f);
+        }
+
+        if (_teamBandMat != null)
+        {
+            _teamBandMat.SetColor(BaseColorProp, col);
+            _teamBandMat.SetColor(ColorProp, col);
+            if (_teamBandMat.HasProperty(EmissionColorProp))
+                _teamBandMat.SetColor(EmissionColorProp, col * 0.45f);
+        }
+
+        if (_teamRingGo != null) _teamRingGo.SetActive(!IsDead);
+        if (_teamBandGo != null) _teamBandGo.SetActive(true);
+    }
+
+    private void EnsureTeamVisualObjects()
+    {
+        if (_teamRingGo == null)
+        {
+            _teamRingGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            _teamRingGo.name = "TeamGroundRing";
+            Collider ringCol = _teamRingGo.GetComponent<Collider>();
+            if (ringCol != null) Destroy(ringCol);
+
+            _teamRingGo.transform.SetParent(transform, false);
+            float localFeetY = 0.04f;
+            Collider parentCol = GetComponentInParent<Collider>();
+            if (parentCol != null)
+                localFeetY = transform.InverseTransformPoint(new Vector3(transform.position.x, parentCol.bounds.min.y, transform.position.z)).y + 0.04f;
+
+            _teamRingGo.transform.localPosition = new Vector3(0f, localFeetY, 0f);
+            _teamRingGo.transform.localRotation = Quaternion.identity;
+            _teamRingGo.transform.localScale = new Vector3(1.32f, 0.02f, 1.32f);
+
+            _teamRingRenderer = _teamRingGo.GetComponent<Renderer>();
+            if (_teamRingRenderer != null)
+            {
+                _teamRingRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                _teamRingRenderer.receiveShadows = false;
+                Shader sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Standard");
+                _teamRingMat = new Material(sh);
+                _teamRingRenderer.sharedMaterial = _teamRingMat;
+            }
+        }
+
+        if (_teamBandGo == null)
+        {
+            Transform bandParent = bodyTransform != null ? bodyTransform : transform;
+            _teamBandGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            _teamBandGo.name = "TeamBodyBand";
+            Collider bandCol = _teamBandGo.GetComponent<Collider>();
+            if (bandCol != null) Destroy(bandCol);
+
+            _teamBandGo.transform.SetParent(bandParent, false);
+            Vector3 localCenter = new Vector3(0f, 0.72f, 0f);
+            float radiusScale = 0.92f;
+            Renderer bodyR = bandParent.GetComponent<Renderer>();
+            if (bodyR != null)
+            {
+                Bounds b = bodyR.bounds;
+                localCenter = bandParent.InverseTransformPoint(b.center);
+                float maxHoriz = Mathf.Max(b.size.x, b.size.z);
+                float parentScale = Mathf.Max(0.01f, Mathf.Max(bandParent.lossyScale.x, bandParent.lossyScale.z));
+                radiusScale = Mathf.Clamp((maxHoriz / parentScale) * 1.05f, 0.65f, 1.45f);
+            }
+
+            _teamBandGo.transform.localPosition = localCenter;
+            _teamBandGo.transform.localRotation = Quaternion.identity;
+            _teamBandGo.transform.localScale = new Vector3(radiusScale, 0.09f, radiusScale);
+
+            _teamBandRenderer = _teamBandGo.GetComponent<Renderer>();
+            if (_teamBandRenderer != null)
+            {
+                _teamBandRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                Shader sh = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+                _teamBandMat = new Material(sh);
+                _teamBandRenderer.sharedMaterial = _teamBandMat;
             }
         }
     }

@@ -37,18 +37,21 @@ public static class ExportMapOccludersTool
     }
 
     [MenuItem("Tools/Anti-Cheat/Export Map Occluders (Box colliders)", priority = 50)]
-    public static void ExportBoxesOnly() => Export(includeMeshBounds: false);
+    public static void ExportBoxesOnly() => Export(includeMeshBounds: false, showDialog: true);
 
     [MenuItem("Tools/Anti-Cheat/Export Map Occluders (Box + Mesh bounds)", priority = 51)]
-    public static void ExportWithMeshBounds() => Export(includeMeshBounds: true);
+    public static void ExportWithMeshBounds() => Export(includeMeshBounds: true, showDialog: true);
 
-    private static void Export(bool includeMeshBounds)
+    public static int ExportActiveSceneBoxes(bool showDialog = false) => Export(includeMeshBounds: false, showDialog: showDialog);
+
+    private static int Export(bool includeMeshBounds, bool showDialog = true)
     {
         var scene = EditorSceneManager.GetActiveScene();
         if (string.IsNullOrEmpty(scene.name))
         {
-            EditorUtility.DisplayDialog("Export Map Occluders", "Hãy mở và lưu scene map trước.", "OK");
-            return;
+            if (showDialog)
+                EditorUtility.DisplayDialog("Export Map Occluders", "Hãy mở và lưu scene map trước.", "OK");
+            return -1;
         }
 
         var file = new OccluderFile { map = scene.name };
@@ -102,7 +105,9 @@ public static class ExportMapOccludersTool
         string msg = $"Map '{scene.name}': {boxCount} box, {meshCount} mesh bounds, bỏ qua {skipped}.\n" +
                      $"Đã ghi {mapCount} map vào:\n{luaPath}\n\nNhớ chạy: docker compose restart nakama";
         Debug.Log("[ExportMapOccluders] " + msg);
-        EditorUtility.DisplayDialog("Export Map Occluders", msg, "OK");
+        if (showDialog)
+            EditorUtility.DisplayDialog("Export Map Occluders", msg, "OK");
+        return boxCount + meshCount;
     }
 
     private static bool ShouldExport(Collider col)

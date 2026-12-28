@@ -171,6 +171,7 @@ public class MainMenuUI : MonoBehaviour
     public void SelectMode2v2() => SelectMode(MatchModeOption.Mode2v2);
     public void SelectModePvE() => SelectMode(MatchModeOption.ModePvE);
 
+    /// <summary>Chọn chế độ chơi trên MainMenu (1v1, 2v2 hoặc PvE), lưu vào PlayerPrefs và cập nhật giao diện thanh chế độ.</summary>
     public void SelectMode(MatchModeOption mode)
     {
         if (_isMatchmaking || _isLoadingMatch || _isCancelling)
@@ -191,6 +192,7 @@ public class MainMenuUI : MonoBehaviour
             _selectedMode = MatchModeOption.Mode1v1;
     }
 
+    /// <summary>Khởi tạo thanh chọn chế độ Warm Sunset Glass (1v1 | 2v2 | PvE) ngay phía trên nút Play Match lúc runtime.</summary>
     private void BuildModeSelectorUI()
     {
         Transform menuContainer = FindMenuContainer();
@@ -419,6 +421,7 @@ public class MainMenuUI : MonoBehaviour
     }
 
     // ==================== NÚT CHƠI GAME ====================
+    /// <summary>Xử lý bấm nút Play Match: vào thẳng TestPlace nếu chọn PvE, hoặc bắt đầu ghép trận Nakama 1v1 (2P) / 2v2 (4P).</summary>
     public void OnPlayMatchClicked()
     {
         if (_isMatchmaking || _isLoadingMatch || _isCancelling)
@@ -458,6 +461,7 @@ public class MainMenuUI : MonoBehaviour
         }
     }
 
+    /// <summary>Chuyển vào phòng tập PvE (Scene TestPlace) với Bot AI.</summary>
     public void OnPlayGameClicked()
     {
         if (_isMatchmaking || _isLoadingMatch)
@@ -473,6 +477,7 @@ public class MainMenuUI : MonoBehaviour
         }
     }
 
+    /// <summary>Mở bảng xếp hạng (LeaderboardPanelController) truy vấn Top 20 MMR 1v1/2v2 từ GameBackend.</summary>
     public void OnLeaderboardClicked()
     {
         if (_isMatchmaking || _isLoadingMatch || _isCancelling)
@@ -558,6 +563,7 @@ public class MainMenuUI : MonoBehaviour
         return StartMatchmakingAsync(mode, minPlayers, maxP);
     }
 
+    /// <summary>Bắt đầu luồng tìm trận Nakama theo mode (1v1/2v2) và min/maxPlayers: đảm bảo WebSocket đã kết nối, gọi RPC và hiện MatchmakingPanel.</summary>
     private async Task StartMatchmakingAsync(string queueMode, int minPlayers, int maxPlayers)
     {
         _activeQueueMode = string.IsNullOrWhiteSpace(queueMode) ? "1v1" : queueMode.Trim();
@@ -659,6 +665,7 @@ public class MainMenuUI : MonoBehaviour
         }
     }
 
+    /// <summary>Hủy ghép trận đang chờ: rời phòng Nakama, đóng MatchmakingPanel và bật cooldown 3s tránh spam request.</summary>
     private async Task CancelMatchmakingAsync()
     {
         _isCancelling = true;
@@ -689,6 +696,7 @@ public class MainMenuUI : MonoBehaviour
         }
     }
 
+    /// <summary>Tự động rời phòng chờ nếu quá thời gian giới hạn matchmakingTimeoutSeconds (45s) để tránh treo phòng.</summary>
     private async Task HandleMatchmakingTimeoutAsync()
     {
         if (!_isMatchmaking || _isLoadingMatch || _isCancelling)
@@ -802,6 +810,7 @@ public class MainMenuUI : MonoBehaviour
         return sb.ToString();
     }
 
+    /// <summary>Phân tích gói OP_STATE_SYNC trong lúc chờ ghép trận: cập nhật sĩ số (x/2 hoặc x/4) và tự tải Scene bản đồ khi trận bắt đầu.</summary>
     private void ProcessStateSyncJson(string json)
     {
         if (!_isMatchmaking || _isLoadingMatch || string.IsNullOrWhiteSpace(json))
@@ -964,6 +973,7 @@ public class MainMenuUI : MonoBehaviour
     }
 
     // ==================== NÚT ĐĂNG XUẤT ====================
+    /// <summary>Ngắt WebSocket Nakama, xóa phiên đăng nhập ở AuthManager và quay về màn hình LoginUI.</summary>
     public async void OnLogoutClicked()
     {
         UnsubscribeNakamaEvents();

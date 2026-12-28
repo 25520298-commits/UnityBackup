@@ -26,6 +26,7 @@ public static class ServerConfigLoader
     private static bool _loaded;
     private static ServerConfigData _cached;
 
+    /// <summary>Xóa cache cấu hình mỗi khi vào PlayMode mới (hỗ trợ Enter Play Mode không reload domain).</summary>
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetCache()
     {
@@ -33,6 +34,7 @@ public static class ServerConfigLoader
         _cached = null;
     }
 
+    /// <summary>Đọc file server_config.json theo thứ tự ưu tiên (thư mục gốc/.exe trước, StreamingAssets sau) để đổi server không cần build lại.</summary>
     public static ServerConfigData Load()
     {
         if (_loaded)
@@ -84,6 +86,7 @@ public static class ServerConfigLoader
         return null;
     }
 
+    /// <summary>Áp dụng URL Auth Backend từ server_config.json cho AuthManager (giữ nguyên fallbackUrl nếu không có file).</summary>
     public static string ApplyToAuthUrl(string fallbackUrl)
     {
         ServerConfigData cfg = Load();
@@ -94,6 +97,7 @@ public static class ServerConfigLoader
         return resolved;
     }
 
+    /// <summary>Áp dụng scheme (http/https), host và port (tự mặc định 443 với https) từ server_config.json cho NakamaManager.</summary>
     public static void ApplyToNakama(ref string scheme, ref string host, ref int port)
     {
         ServerConfigData cfg = Load();

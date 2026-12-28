@@ -70,6 +70,11 @@ public class MatchHUDController : MonoBehaviour
     private bool _isSubscribed;
     private float _vignetteTimer;
     private float _armorBrokenBannerTimer;
+    private float _roundFlashTimer;
+    private string _roundFlashMessage = string.Empty;
+    private bool _roundFlashAccent;
+    private string _lastAnnouncedPhase = string.Empty;
+    private int _lastAnnouncedRound = -1;
     private Sprite _runtimeVignetteSprite;
     private GameManager _gameManager;
 
@@ -130,6 +135,8 @@ public class MatchHUDController : MonoBehaviour
         UpdateDamageVignette();
         if (_armorBrokenBannerTimer > 0f)
             _armorBrokenBannerTimer = Mathf.Max(0f, _armorBrokenBannerTimer - Time.unscaledDeltaTime);
+        if (_roundFlashTimer > 0f)
+            _roundFlashTimer = Mathf.Max(0f, _roundFlashTimer - Time.unscaledDeltaTime);
         RefreshTopMatchBar();
         RefreshKillFeed();
         RefreshCenterBanner();
@@ -443,12 +450,55 @@ public class MatchHUDController : MonoBehaviour
         }
 
         string phase = bridge.CurrentPhase ?? string.Empty;
+        int curRound = Mathf.Max(1, bridge.CurrentRound);
+        int ft = Mathf.Max(1, bridge.RoundsToWin);
+        bool isMatchPoint = ft > 1 && bridge.MaxRoundWins == ft - 1;
+
+        if (!string.Equals(phase, _lastAnnouncedPhase, StringComparison.OrdinalIgnoreCase) || curRound != _lastAnnouncedRound)
+        {
+            if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
+            {
+                string buyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
+                _roundFlashMessage = isMatchPoint
+                    ? $"MATCH POINT · ROUND {curRound} · MUA TRANG BỊ [{buyKey}]"
+                    : $"ROUND {curRound} · MUA TRANG BỊ [{buyKey}]";
+                _roundFlashAccent = isMatchPoint;
+                _roundFlashTimer = 2.2f;
+            }
+            else if (string.Equals(phase, "InProgress", StringComparison.OrdinalIgnoreCase) &&
+                     (string.Equals(_lastAnnouncedPhase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(_lastAnnouncedPhase, "Countdown", StringComparison.OrdinalIgnoreCase)))
+            {
+                _roundFlashMessage = isMatchPoint
+                    ? $"MATCH POINT · VÀO TRẬN! (ROUND {curRound})"
+                    : $"VÀO TRẬN! · ROUND {curRound}";
+                _roundFlashAccent = true;
+                _roundFlashTimer = 1.8f;
+            }
+
+            _lastAnnouncedPhase = phase;
+            _lastAnnouncedRound = curRound;
+        }
+
+        if (bridge.IsSpectating)
+        {
+            SetBannerTone(false);
+            centerBannerText.text = $"ĐANG THEO DÕI ĐỒNG ĐỘI: {bridge.SpectatingPlayerName.ToUpperInvariant()}";
+            if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+            return;
+        }
+
         if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(phase, "Countdown", StringComparison.OrdinalIgnoreCase))
         {
-            // [T6] Pill phía trên đã có "ROUND · MUA TRANG BỊ [B] · thời gian" -> không hiện banner trùng.
-            // [T9] Riêng round 1: dùng banner để hướng dẫn luật FT5 cho người mới (nội dung T8 của ChatGPT).
-            if (bridge.CurrentRound <= 1)
+            if (_roundFlashTimer > 0f)
+            {
+                SetBannerTone(_roundFlashAccent);
+                centerBannerText.text = _roundFlashMessage;
+                if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
+            }
+            else if (bridge.CurrentRound <= 1)
             {
                 SetBannerTone(false);
                 string tipKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
@@ -465,15 +515,15 @@ public class MatchHUDController : MonoBehaviour
         }
         else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
         {
-            SetBannerTone(false);
+            SetBannerTone(true);
             int roundNo = Mathf.Max(1, bridge.CurrentRound);
             string winNm = string.IsNullOrWhiteSpace(bridge.LastRoundWinnerName) ? null : bridge.LastRoundWinnerName;
             string reason = string.IsNullOrWhiteSpace(bridge.LocalLastRewardReason) ? bridge.LastRoundReason : bridge.LocalLastRewardReason;
             int reward = bridge.LocalLastRoundReward;
-            string head = winNm == null ? $"Round {roundNo} hoà" : $"{winNm} thắng round {roundNo}";
+            string head = winNm == null ? $"ROUND {roundNo} HÒA" : $"{winNm.ToUpperInvariant()} THẮNG ROUND {roundNo}";
             string why = UITheme.RewardReason(reason);
             centerBannerText.text = reward > 0
-                ? $"{head} · Bạn nhận ${reward:N0}{(string.IsNullOrEmpty(why) ? string.Empty : " " + why)}"
+                ? $"{head} · +${reward:N0}{(string.IsNullOrEmpty(why) ? string.Empty : " " + why)}"
                 : head;
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
@@ -487,6 +537,12 @@ public class MatchHUDController : MonoBehaviour
         {
             // [T9] DeathOverlayController hiện thông tin bị hạ (ai hạ, súng, hồi sinh) -> không hiện banner trùng
             if (centerBannerPanel.activeSelf) centerBannerPanel.SetActive(false);
+        }
+        else if (_roundFlashTimer > 0f)
+        {
+            SetBannerTone(_roundFlashAccent);
+            centerBannerText.text = _roundFlashMessage;
+            if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else if (_armorBrokenBannerTimer > 0f)
         {

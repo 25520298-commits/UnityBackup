@@ -76,6 +76,7 @@ public class NakamaManager : MonoBehaviour
     public event Action<string> OnSocketClosed;
     public event Action<string> OnError;
 
+    /// <summary>Đảm bảo luôn có một thực thể NakamaManager tồn tại trong Scene (tự tạo mới nếu chưa có).</summary>
     public static NakamaManager EnsureInstance()
     {
         if (Instance != null)
@@ -126,6 +127,7 @@ public class NakamaManager : MonoBehaviour
         CleanupSocketSync();
     }
 
+    /// <summary>Kiểm tra hạn dùng của Nakama ISession; nếu sắp hết hạn (còn &lt;30s) thì tự làm mới bằng RefreshToken.</summary>
     private async Task<ISession> EnsureValidSessionAsync(ISession candidate)
     {
         if (candidate == null)
@@ -167,6 +169,7 @@ public class NakamaManager : MonoBehaviour
         return null;
     }
 
+    /// <summary>Khôi phục Nakama ISession từ cặp nakamaToken/nakamaRefreshToken do GameBackend cấp rồi mở WebSocket kết nối.</summary>
     public async Task<bool> ConnectWithBackendTokensAsync(string nakamaToken, string nakamaRefreshToken = "")
     {
         if (string.IsNullOrWhiteSpace(nakamaToken))
@@ -192,6 +195,7 @@ public class NakamaManager : MonoBehaviour
         return await ConnectWithSessionAsync(restored);
     }
 
+    /// <summary>Mở kết nối WebSocket (ws/wss) duy nhất tới Nakama Server bằng ISession hợp lệ và đăng ký các sự kiện socket.</summary>
     public async Task<bool> ConnectWithSessionAsync(ISession session)
     {
         if (session == null)
@@ -256,6 +260,7 @@ public class NakamaManager : MonoBehaviour
         }
     }
 
+    /// <summary>Gọi RPC get_loadout trên Nakama để tải cấu hình trang bị/vũ khí mặc định của người chơi.</summary>
     public async Task<string> GetPlayerLoadoutJsonAsync()
     {
         if (_client == null || _session == null)
@@ -269,6 +274,10 @@ public class NakamaManager : MonoBehaviour
         return LastLoadoutJson;
     }
 
+    /// <summary>
+    /// Gọi RPC find_or_create_fps_match (có giới hạn timeout &amp; cooldown chống spam) để tìm hoặc tạo phòng theo mode (1v1/2v2),
+    /// map và sức chứa minPlayers/maxPlayers, sau đó tham gia trực tiếp vào phòng qua WebSocket JoinMatchAsync.
+    /// </summary>
     public async Task<IMatch> FindAndJoinMatchAsync(string mode = "1v1", string mapName = "Random", int minPlayers = 2, int maxPlayers = 0)
     {
         if (_isJoiningMatch)
@@ -398,6 +407,7 @@ public class NakamaManager : MonoBehaviour
         }
     }
 
+    /// <summary>Bọc bất kỳ tác vụ mạng bất đồng bộ nào với giới hạn thời gian chờ (TimeoutException) để tránh treo UI.</summary>
     private static async Task<T> WithTimeoutAsync<T>(Task<T> task, float timeoutSeconds, string stageName)
     {
         int timeoutMs = Mathf.Max(1000, Mathf.RoundToInt(timeoutSeconds * 1000f));
@@ -410,6 +420,7 @@ public class NakamaManager : MonoBehaviour
         return await task;
     }
 
+    /// <summary>Mã hóa chuỗi JSON sang UTF-8 và gửi lên phòng Nakama hiện tại theo OpCode (1..10).</summary>
     public Task SendMatchDataAsync(long opCode, string json)
     {
         if (string.IsNullOrEmpty(json))
@@ -419,6 +430,7 @@ public class NakamaManager : MonoBehaviour
         return SendMatchDataAsync(opCode, bytes);
     }
 
+    /// <summary>Gửi mảng byte payload trực tiếp lên phòng đấu Nakama hiện tại thông qua WebSocket SendMatchStateAsync.</summary>
     public async Task SendMatchDataAsync(long opCode, byte[] payloadBytes)
     {
         if (!IsInMatch || payloadBytes == null || payloadBytes.Length == 0)
@@ -427,6 +439,7 @@ public class NakamaManager : MonoBehaviour
         await _socket.SendMatchStateAsync(_currentMatch.Id, opCode, payloadBytes);
     }
 
+    /// <summary>Rời phòng đấu Nakama hiện tại và xóa bộ đệm trạng thái (CurrentMatchMapName, LastStateSyncJson).</summary>
     public async Task LeaveMatchAsync()
     {
         if (_socket != null && _socket.IsConnected && _currentMatch != null)
@@ -447,6 +460,7 @@ public class NakamaManager : MonoBehaviour
         LastStateSyncJson = string.Empty;
     }
 
+    /// <summary>Đóng kết nối WebSocket có chủ đích (khi đăng xuất/tái kết nối) và dọn toàn bộ callback, session, cache.</summary>
     public async Task DisconnectAsync()
     {
         _intentionalDisconnect = true;
@@ -557,6 +571,7 @@ public class NakamaManager : MonoBehaviour
         EnqueueOnMainThread(() => OnMatchPresenceReceived?.Invoke(presenceEvent));
     }
 
+    /// <summary>Nhận gói OP_STATE_SYNC / OpCode từ background thread của Nakama Socket và đẩy về Unity Main Thread an toàn.</summary>
     private void HandleMatchState(IMatchState matchState)
     {
         if (matchState == null)
@@ -576,6 +591,7 @@ public class NakamaManager : MonoBehaviour
         EnqueueOnMainThread(() => OnMatchStateReceived?.Invoke(matchState));
     }
 
+    /// <summary>Đưa hành động callback từ luồng mạng vào hàng đợi ConcurrentQueue để thực thi trong Update() trên Main Thread.</summary>
     private void EnqueueOnMainThread(Action action)
     {
         if (action == null)
@@ -587,6 +603,7 @@ public class NakamaManager : MonoBehaviour
         _mainThreadQueue.Enqueue(action);
     }
 
+    /// <summary>Rút và thực thi toàn bộ callback mạng đang chờ trong hàng đợi ở mỗi khung hình trên Unity Main Thread.</summary>
     private void DrainMainThreadQueue()
     {
         while (_mainThreadQueue.TryDequeue(out var action))

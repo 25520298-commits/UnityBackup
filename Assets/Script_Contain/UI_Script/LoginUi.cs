@@ -116,6 +116,7 @@ public class LoginUI : MonoBehaviour
     }
 
     // ==================== ĐĂNG NHẬP ====================
+    /// <summary>Xử lý bấm nút Đăng nhập: kiểm tra input, gọi AuthManager.Login và chuyển sang bước nối Nakama khi thành công.</summary>
     public void OnLoginButtonClicked()
     {
         if (isSubmitting) return;
@@ -154,6 +155,7 @@ public class LoginUI : MonoBehaviour
             });
     }
 
+    /// <summary>Hoàn tất chuỗi đăng nhập 2 chặng: dùng NakamaToken từ GameBackend mở WebSocket Nakama, tải loadout rồi vào MainMenuUI.</summary>
     private async Task HandleBackendLoginSuccessAsync()
     {
         try
@@ -204,6 +206,7 @@ public class LoginUI : MonoBehaviour
     }
 
     // ==================== ĐĂNG KÝ ====================
+    /// <summary>Xử lý bấm nút Đăng ký: gửi email, username, mật khẩu qua AuthManager.Register tới GameBackend.</summary>
     public void OnRegisterButtonClicked()
     {
         if (isSubmitting) return;
@@ -238,6 +241,7 @@ public class LoginUI : MonoBehaviour
     }
 
     // ==================== QUÊN MẬT KHẨU ====================
+    /// <summary>Xử lý gửi yêu cầu Quên mật khẩu (có bộ đếm cooldown 60s chống gửi trùng) qua AuthManager.ForgotPassword.</summary>
     public void OnSendForgotPasswordClicked()
     {
         if (isSubmitting) return;
@@ -282,6 +286,7 @@ public class LoginUI : MonoBehaviour
     }
 
     // ==================== ĐỔI MẬT KHẨU ====================
+    /// <summary>Xử lý xác nhận mã OTP 6 số và mật khẩu mới để gọi AuthManager.ResetPassword đặt lại mật khẩu trên Server.</summary>
     public void OnConfirmResetPasswordClicked()
     {
         if (isSubmitting) return;

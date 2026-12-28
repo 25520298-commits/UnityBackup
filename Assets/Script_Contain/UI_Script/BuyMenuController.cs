@@ -150,6 +150,7 @@ public class BuyMenuController : MonoBehaviour
         }
     }
 
+    /// <summary>Mở cửa sổ Kho Trang Bị (phím B), mở khóa chuột và tạm chặn bắn súng khi người chơi chọn mua vũ khí/giáp.</summary>
     public void OpenBuyMenu()
     {
         if (_inventory == null) _inventory = FindFirstObjectByType<WeaponInventory>();
@@ -222,6 +223,7 @@ public class BuyMenuController : MonoBehaviour
             if (bars[i] != null) bars[i].color = ThemeCoral;
     }
 
+    /// <summary>Đóng cửa sổ Kho Trang Bị và khôi phục trạng thái khóa chuột/bắn súng nếu đang ở giai đoạn InProgress.</summary>
     public void CloseBuyMenu()
     {
         if (!IsBuyMenuOpen) return;
@@ -264,6 +266,7 @@ public class BuyMenuController : MonoBehaviour
         }
     }
 
+    /// <summary>Xử lý khi bấm chọn một thẻ vũ khí: gọi WeaponInventory mua/trang bị (tự gửi OP_BUY lên Nakama Server nếu đang ở PvP).</summary>
     public void OnWeaponCardClicked(WeaponData weapon)
     {
         if (_inventory == null) _inventory = FindFirstObjectByType<WeaponInventory>();
@@ -404,6 +407,7 @@ public class BuyMenuController : MonoBehaviour
         return card;
     }
 
+    /// <summary>Cập nhật tiêu đề tiền hiện tại, trạng thái mở/đóng BuyPhase, chuỗi thắng/thua và màu sắc từng thẻ súng/giáp theo dữ liệu Server.</summary>
     private void RefreshHeaderAndStates()
     {
         if (_inventory == null) return;

@@ -80,6 +80,10 @@ namespace GameClient.Networking
         private bool _isSubscribed;
         private bool _isJoiningOrConnecting;
         private bool _hasModernHud;
+        private Unity.Cinemachine.CinemachineCamera _vcam;
+        private Transform _originalCameraTarget;
+        private RemotePlayerIdentity _spectateTarget;
+        private SweetPotatoVisualController _localVisualController;
 
         public event Action<int, int, bool> OnLocalPlayerDamaged;
         /// <summary>[T9] Người chơi local bị hạ: (attackerUserId, loại súng, headshot). Dùng cho DeathOverlayController.</summary>
@@ -128,6 +132,8 @@ namespace GameClient.Networking
         public string LocalUserId => matchSync != null ? matchSync.LocalUserId : string.Empty;
         public bool IsLocalPlayerDead => localPlayerGetHit != null && localPlayerGetHit.IsDead;
         public float RespawnCountdownSeconds => _localRespawnRemaining;
+        public bool IsSpectating => _spectateTarget != null;
+        public string SpectatingPlayerName => _spectateTarget != null ? _spectateTarget.Username : string.Empty;
         public IReadOnlyList<StatePlayerDto> ScoreboardPlayers => _scoreboardPlayers;
         /// <summary>[T9] Số round thắng cao nhất hiện tại (để báo MATCH POINT).</summary>
         public int MaxRoundWins
@@ -143,6 +149,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Kiểm tra tên chế độ chơi có thuộc nhóm đấu đội (2v2 hoặc TDM) để bật chia phe Red/Blue hay không.</summary>
         public static bool IsTeamModeName(string mode)
         {
             if (string.IsNullOrWhiteSpace(mode)) return false;
@@ -150,6 +157,7 @@ namespace GameClient.Networking
                    string.Equals(mode.Trim(), "TDM", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Kiểm tra một người chơi khác (theo userId hoặc tên đội) có phải đồng đội với Local Player trong chế độ 2v2 hay không.</summary>
         public bool IsTeammate(string userId, string remoteTeam = null)
         {
             if (!_isTeamMode) return false;
@@ -266,6 +274,7 @@ namespace GameClient.Networking
 
             // Khóa bắn/di chuyển khi đang Waiting hoặc Countdown
             ApplyPhaseInputLock();
+            UpdateSpectatorCamera();
 
             // Dọn kill feed quá hạn
             bool removedKillFeed = false;
@@ -285,6 +294,7 @@ namespace GameClient.Networking
 
         private void OnDestroy()
         {
+            RestoreSpectatorCamera();
             if (ActiveInstance == this)
                 ActiveInstance = null;
             UnsubscribeEvents();
@@ -410,6 +420,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Đảm bảo đã kết nối WebSocket Nakama (tự tái kết nối bằng NakamaToken nếu cần) và tham gia đúng phòng PvP.</summary>
         public async Task EnsureConnectedAndJoinMatchAsync()
         {
             if (_isJoiningOrConnecting)
@@ -554,6 +565,7 @@ namespace GameClient.Networking
             OnStateUpdated?.Invoke();
         }
 
+        /// <summary>Giải mã gói OP_STATE_SYNC từ Server: cập nhật phase, round, đồng hồ, tỷ số đội 2v2, kinh tế/giáp/súng và vị trí spawn.</summary>
         private void HandleStateSyncRaw(string json)
         {
             if (string.IsNullOrWhiteSpace(json))
@@ -641,6 +653,11 @@ namespace GameClient.Networking
 
                         SyncLocalEconomyAndLoadout();
 
+                        if (_localVisualController == null && localPlayerGetHit != null)
+                            _localVisualController = localPlayerGetHit.GetComponentInChildren<SweetPotatoVisualController>(true);
+                        if (_localVisualController != null)
+                            _localVisualController.SetTeamVisual(_localTeam, _isTeamMode);
+
                         if ((!_hasInitialSpawnApplied || transitionedToBuy) && p.pos != null && localPlayerGetHit != null && matchSync != null)
                         {
                             _hasInitialSpawnApplied = true;
@@ -697,6 +714,7 @@ namespace GameClient.Networking
             OnStateUpdated?.Invoke();
         }
 
+        /// <summary>Đồng bộ số tiền, giáp và danh sách vũ khí sở hữu từ Server xuống WeaponInventory và thanh trạng thái HealthBar.</summary>
         private void SyncLocalEconomyAndLoadout()
         {
             if (localPlayerGetHit != null)
@@ -713,12 +731,14 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Chuyển tiếp yêu cầu mua súng hoặc giáp (OP_BUY) từ BuyMenuController lên NakamaMatchSync.</summary>
         public async Task RequestServerBuyAsync(string itemType, string itemId)
         {
             if (matchSync != null)
                 await matchSync.SendBuyRequestAsync(itemType, itemId);
         }
 
+        /// <summary>Nhận kết quả phản hồi mua đồ (OP_BUY) từ Server và cập nhật lại tiền, giáp, vũ khí đang cầm.</summary>
         private void HandleBuyResultReceived(NakamaMatchSync.BuyResponsePayload resp)
         {
             if (resp == null) return;
@@ -735,6 +755,7 @@ namespace GameClient.Networking
             OnStateUpdated?.Invoke();
         }
 
+        /// <summary>Khóa hoặc mở quyền di chuyển và bắn súng của Local Player tương ứng theo giai đoạn trận đấu (Waiting/BuyPhase/InProgress/Ended).</summary>
         private void ApplyPhaseInputLock()
         {
             bool preMatchLocked = !_matchEnded &&
@@ -799,6 +820,70 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Tự động chuyển camera sang theo dõi đồng đội còn sống khi bị hạ ở chế độ 2v2, và trả về nhân vật khi sang round mới.</summary>
+        private void UpdateSpectatorCamera()
+        {
+            bool shouldSpectate = !_matchEnded &&
+                                  _isTeamMode &&
+                                  IsLocalPlayerDead &&
+                                  (string.Equals(_currentPhase, "InProgress", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(_currentPhase, "RoundEnd", StringComparison.OrdinalIgnoreCase));
+
+            if (!shouldSpectate)
+            {
+                if (_spectateTarget != null)
+                    RestoreSpectatorCamera();
+                return;
+            }
+
+            if (_spectateTarget != null && !_spectateTarget.IsDead && _spectateTarget.gameObject.activeInHierarchy)
+                return;
+
+            RemotePlayerIdentity[] remotes = FindObjectsByType<RemotePlayerIdentity>(FindObjectsSortMode.None);
+            RemotePlayerIdentity nextTarget = null;
+            for (int i = 0; i < remotes.Length; i++)
+            {
+                RemotePlayerIdentity r = remotes[i];
+                if (r != null && !r.IsDead && r.gameObject.activeInHierarchy && IsTeammate(r.UserId, r.Team))
+                {
+                    nextTarget = r;
+                    break;
+                }
+            }
+
+            if (nextTarget == null)
+            {
+                if (_spectateTarget != null)
+                    RestoreSpectatorCamera();
+                return;
+            }
+
+            if (_vcam == null)
+                _vcam = FindFirstObjectByType<Unity.Cinemachine.CinemachineCamera>(FindObjectsInactive.Include);
+            if (_vcam == null)
+                return;
+
+            if (_originalCameraTarget == null)
+                _originalCameraTarget = _vcam.Target.TrackingTarget;
+
+            _spectateTarget = nextTarget;
+            var camTarget = _vcam.Target;
+            camTarget.TrackingTarget = nextTarget.transform;
+            _vcam.Target = camTarget;
+        }
+
+        private void RestoreSpectatorCamera()
+        {
+            if (_vcam != null && _originalCameraTarget != null)
+            {
+                var camTarget = _vcam.Target;
+                camTarget.TrackingTarget = _originalCameraTarget;
+                _vcam.Target = camTarget;
+            }
+            _spectateTarget = null;
+        }
+
+        /// <summary>Xử lý gói sát thương chuẩn từ Server (OP_DAMAGE): trừ HP/Giáp, báo bể giáp, cập nhật tiền thưởng kill, Kill Feed và bảng điểm.</summary>
         private void HandleDamageReceived(string attackerId, NakamaMatchSync.DamagePayload dmg)
         {
             if (dmg == null) return;
@@ -986,6 +1071,7 @@ namespace GameClient.Networking
             }
         }
 
+        /// <summary>Xử lý sự kiện bắn súng từ đối thủ/đồng đội (OP_SHOOT): giật súng, tạo tia đạn giả (tracer) và phát âm thanh 3D.</summary>
         private void HandleShootReceived(string shooterUserId, NakamaMatchSync.ShootPayload shot)
         {
             if (shot == null || _matchEnded)
@@ -1015,6 +1101,7 @@ namespace GameClient.Networking
             GameAudioManager.EnsureInstance().PlayWeaponFire3D(shot.weaponId, origin);
         }
 
+        /// <summary>Xử lý gói kết thúc trận (OP_ENDED): khóa điều khiển, mở khóa chuột, lưu bảng điểm chung cuộc, đội thắng và biến động MMR.</summary>
         private void HandleMatchEndedRaw(string json)
         {
             _matchEnded = true;
@@ -1087,6 +1174,7 @@ namespace GameClient.Networking
             b.glowColor = new Color(1f, 0.55f, 0.2f, 1f);
         }
 
+        /// <summary>Rời phòng đấu trên Nakama Server, mở khóa con trỏ chuột và tải lại Scene MainMenuUI.</summary>
         public async Task LeaveMatchAndReturnToMenuAsync()
         {
             if (_isLeavingMatch) return;
