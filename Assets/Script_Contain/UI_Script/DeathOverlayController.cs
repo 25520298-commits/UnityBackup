@@ -85,24 +85,37 @@ public class DeathOverlayController : MonoBehaviour
             string coral = ColorUtility.ToHtmlStringRGB(UITheme.AccentCoral);
             string honey = ColorUtility.ToHtmlStringRGB(UITheme.AccentHoney);
             string wep = string.IsNullOrWhiteSpace(_lastWeaponLabel) ? string.Empty : $" · {_lastWeaponLabel}";
-            string hs = _lastHeadshot ? $"  <color=#{honey}>· HEADSHOT</color>" : string.Empty;
+            string hs = _lastHeadshot ? $"  <color=#{honey}>· {GameLocalization.T("CHÍ MẠNG", "HEADSHOT")}</color>" : string.Empty;
             // <noparse> để tên người chơi không chèn được thẻ định dạng
-            _killerLineText.text = $"Bị <color=#{coral}><noparse>{_lastAttackerName.Replace("<", "‹")}</noparse></color> hạ{wep}{hs}";
+            string safeAttacker = _lastAttackerName.Replace("<", "‹");
+            _killerLineText.text = GameLocalization.T(
+                $"Bị <color=#{coral}><noparse>{safeAttacker}</noparse></color> hạ{wep}{hs}",
+                $"Eliminated by <color=#{coral}><noparse>{safeAttacker}</noparse></color>{wep}{hs}");
         }
         else
         {
-            _killerLineText.text = "Bạn đã bị hạ gục";
+            _killerLineText.text = GameLocalization.T("Bạn đã bị hạ gục", "You were eliminated");
         }
 
         // Dòng 2: quay lại khi nào / kết quả round
         int round = Math.Max(1, _bridge.CurrentRound);
         bool roundEnd = string.Equals(_bridge.CurrentPhase, "RoundEnd", StringComparison.OrdinalIgnoreCase);
         if (roundEnd && !string.IsNullOrWhiteSpace(_bridge.LastRoundWinnerName))
-            _statusLineText.text = $"Kết quả round {round}: <noparse>{_bridge.LastRoundWinnerName.Replace("<", "‹")}</noparse> thắng";
+        {
+            string safeWin = _bridge.LastRoundWinnerName.Replace("<", "‹");
+            _statusLineText.text = GameLocalization.T(
+                $"Kết quả vòng {round}: <noparse>{safeWin}</noparse> thắng",
+                $"Round {round} Result: <noparse>{safeWin}</noparse> wins");
+        }
         else if (_bridge.RespawnCountdownSeconds > 0.05f)
-            _statusLineText.text = $"Hồi sinh sau {Mathf.CeilToInt(_bridge.RespawnCountdownSeconds)}s";
+        {
+            int sec = Mathf.CeilToInt(_bridge.RespawnCountdownSeconds);
+            _statusLineText.text = GameLocalization.T($"Hồi sinh sau {sec}s", $"Respawning in {sec}s");
+        }
         else
-            _statusLineText.text = $"Chờ round mới (round {round})";
+        {
+            _statusLineText.text = GameLocalization.T($"Chờ vòng mới (vòng {round})", $"Waiting for next round (Round {round})");
+        }
     }
 
     private void EnsureUI()

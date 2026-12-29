@@ -57,7 +57,10 @@ public class TrainingHUDController : MonoBehaviour
         Shooting.OnShotFired += HandleShotFired;
         EnemyController.OnEnemyHitDetailed += HandleEnemyHitDetailed;
         EnemyController.OnEnemyKilled += HandleEnemyKilled;
+        GameSettingsManager.EnsureInstance().OnSettingsChanged += ApplyHudLanguage;
+        KeyBindManager.EnsureInstance().OnBindingsChanged += ApplyHudLanguage;
         RefreshStatsUI();
+        ApplyHudLanguage();
     }
 
     private void OnDisable()
@@ -65,6 +68,75 @@ public class TrainingHUDController : MonoBehaviour
         Shooting.OnShotFired -= HandleShotFired;
         EnemyController.OnEnemyHitDetailed -= HandleEnemyHitDetailed;
         EnemyController.OnEnemyKilled -= HandleEnemyKilled;
+        if (GameSettingsManager.Instance != null)
+            GameSettingsManager.Instance.OnSettingsChanged -= ApplyHudLanguage;
+        if (KeyBindManager.Instance != null)
+            KeyBindManager.Instance.OnBindingsChanged -= ApplyHudLanguage;
+    }
+
+    private void ApplyHudLanguage()
+    {
+        if (hintsPanelRoot != null)
+        {
+            Transform p = hintsPanelRoot.transform;
+            string hintKey = KeyBindManager.GetKeyDisplayName(GameAction.ControlsHint);
+            SetChildText(p, "HintsHeader", GameLocalization.T($"ĐIỀU KHIỂN ({hintKey} ẨN)", $"CONTROLS ({hintKey} HIDE)"));
+
+            string moveKeys = $"{KeyBindManager.GetKeyDisplayName(GameAction.MoveForward)}{KeyBindManager.GetKeyDisplayName(GameAction.MoveLeft)}{KeyBindManager.GetKeyDisplayName(GameAction.MoveBackward)}{KeyBindManager.GetKeyDisplayName(GameAction.MoveRight)} / {KeyBindManager.GetKeyDisplayName(GameAction.Sprint)}";
+            string fireKey = KeyBindManager.GetKeyDisplayName(GameAction.Fire);
+            string reloadKey = KeyBindManager.GetKeyDisplayName(GameAction.Reload);
+            string buyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
+
+            string[,] rows = new string[,]
+            {
+                { moveKeys, GameLocalization.T("Di chuyển / Chạy", "Move / Sprint") },
+                { fireKey, GameLocalization.T("Bắn", "Fire") },
+                { reloadKey, GameLocalization.T("Nạp đạn", "Reload") },
+                { "G / X", GameLocalization.T("Đặt Bot / Xóa Bot", "Place Bot / Clear") },
+                { buyKey, GameLocalization.T("Cửa hàng / Đổi súng", "Buy Menu / Weapons") },
+                { "ESC", GameLocalization.T("Cài đặt / Tạm dừng", "Settings / Pause") },
+                { "F5", GameLocalization.T("Đặt lại thống kê", "Reset Stats") }
+            };
+
+            for (int i = 0; i < rows.GetLength(0); i++)
+            {
+                SetChildText(p, $"Key_{i}", rows[i, 0]);
+                SetChildText(p, $"Desc_{i}", rows[i, 1]);
+            }
+        }
+
+        if (placingModeBanner != null)
+        {
+            SetChildText(placingModeBanner.transform, "PlacingText", GameLocalization.T(
+                "CHẾ ĐỘ ĐẶT BOT  •  Chuột trái: Đặt  |  Chuột phải / ESC: Hủy",
+                "BOT PLACEMENT MODE  •  Left Click: Place  |  Right Click / ESC: Cancel"));
+        }
+
+        Transform statsRoot = timerText != null ? timerText.transform.parent : null;
+        if (statsRoot != null)
+        {
+            SetChildText(statsRoot, "StatsHeader", GameLocalization.T("THỐNG KÊ TẬP LUYỆN", "TRAINING STATS"));
+            SetChildText(statsRoot, "TIME_Label", GameLocalization.T("THỜI GIAN", "TIME"));
+            SetChildText(statsRoot, "BOT KILLS_Label", GameLocalization.T("HẠ BOT", "BOT KILLS"));
+            SetChildText(statsRoot, "HITS / SHOTS_Label", GameLocalization.T("TRÚNG / BẮN", "HITS / SHOTS"));
+            SetChildText(statsRoot, "ACCURACY_Label", GameLocalization.T("CHÍNH XÁC", "ACCURACY"));
+        }
+
+        if (resetStatsButton != null)
+        {
+            var btnTxt = resetStatsButton.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (btnTxt != null)
+                btnTxt.text = GameLocalization.T("Đặt lại (F5)", "Reset (F5)");
+        }
+    }
+
+    private static void SetChildText(Transform parent, string childName, string value)
+    {
+        if (parent == null) return;
+        Transform t = parent.Find(childName);
+        if (t == null) return;
+        var tmp = t.GetComponent<TextMeshProUGUI>();
+        if (tmp != null) tmp.text = value;
     }
 
     private void Update()

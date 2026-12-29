@@ -238,7 +238,7 @@ public class WeaponInventory : MonoBehaviour
         feedback = string.Empty;
         if (weapon == null)
         {
-            feedback = "Vũ khí không hợp lệ.";
+            feedback = GameLocalization.T("Vũ khí không hợp lệ.", "Invalid weapon.");
             return false;
         }
 
@@ -247,7 +247,7 @@ public class WeaponInventory : MonoBehaviour
 
         if (_shooting == null)
         {
-            feedback = "Không tìm thấy component Shooting.";
+            feedback = GameLocalization.T("Không tìm thấy component Shooting.", "Shooting component not found.");
             return false;
         }
 
@@ -259,13 +259,14 @@ public class WeaponInventory : MonoBehaviour
         {
             if (!alreadyOwned && !CanOpenPvPBuyWindow())
             {
-                feedback = "Đã hết giờ mua trang bị.";
+                feedback = GameLocalization.T("Đã hết giờ mua trang bị.", "Buy phase has ended.");
                 return false;
             }
 
             if (!alreadyOwned && currentMoney < weapon.price)
             {
-                feedback = $"Thiếu ${weapon.price - currentMoney:N0} để mua.";
+                int diff = weapon.price - currentMoney;
+                feedback = GameLocalization.T($"Thiếu ${diff:N0} để mua.", $"Need ${diff:N0} more.");
                 return false;
             }
 
@@ -287,11 +288,11 @@ public class WeaponInventory : MonoBehaviour
             }
 
             if (alreadyOwned)
-                feedback = $"Đã chuyển sang {weapon.weaponName}.";
+                feedback = GameLocalization.T($"Đã chuyển sang {weapon.weaponName}.", $"Switched to {weapon.weaponName}.");
             else if (!IsPistol(weapon) && oldPrimary != null && oldPrimary != weapon)
-                feedback = $"Đã mua {weapon.weaponName} (thay {oldPrimary.weaponName}) · -${weapon.price:N0}";
+                feedback = GameLocalization.T($"Đã mua {weapon.weaponName} (thay {oldPrimary.weaponName}) · -${weapon.price:N0}", $"Bought {weapon.weaponName} (replaced {oldPrimary.weaponName}) · -${weapon.price:N0}");
             else
-                feedback = $"Đã mua {weapon.weaponName} · -${weapon.price:N0}";
+                feedback = GameLocalization.T($"Đã mua {weapon.weaponName} · -${weapon.price:N0}", $"Bought {weapon.weaponName} · -${weapon.price:N0}");
             return true;
         }
 
@@ -299,7 +300,8 @@ public class WeaponInventory : MonoBehaviour
         {
             if (currentMoney < weapon.price)
             {
-                feedback = $"Thiếu ${weapon.price - currentMoney:N0} để mua.";
+                int diff = weapon.price - currentMoney;
+                feedback = GameLocalization.T($"Thiếu ${diff:N0} để mua.", $"Need ${diff:N0} more.");
                 return false;
             }
             currentMoney -= weapon.price;
@@ -310,8 +312,8 @@ public class WeaponInventory : MonoBehaviour
         AssignSlotAndSyncOwnedSet(weapon);
         EquipWeaponLocalOnly(weapon);
         feedback = (!IsPistol(weapon) && oldPrimary != null && oldPrimary != weapon)
-            ? $"Đã trang bị: {weapon.weaponName} (thay {oldPrimary.weaponName})"
-            : $"Đã trang bị: {weapon.weaponName}";
+            ? GameLocalization.T($"Đã trang bị: {weapon.weaponName} (thay {oldPrimary.weaponName})", $"Equipped: {weapon.weaponName} (replaced {oldPrimary.weaponName})")
+            : GameLocalization.T($"Đã trang bị: {weapon.weaponName}", $"Equipped: {weapon.weaponName}");
         return true;
     }
 
@@ -321,13 +323,13 @@ public class WeaponInventory : MonoBehaviour
         if (_getHit == null) _getHit = GetComponent<GetHit>();
         if (_getHit == null)
         {
-            feedback = "Không tìm thấy component GetHit.";
+            feedback = GameLocalization.T("Không tìm thấy component GetHit.", "GetHit component not found.");
             return false;
         }
 
         if (_getHit.CurrentArmor >= MaxArmor)
         {
-            feedback = $"Giáp đã đầy ({MaxArmor}/{MaxArmor} AP)!";
+            feedback = GameLocalization.T($"Giáp đã đầy ({MaxArmor}/{MaxArmor} AP)!", $"Armor is full ({MaxArmor}/{MaxArmor} AP)!");
             return false;
         }
 
@@ -337,13 +339,14 @@ public class WeaponInventory : MonoBehaviour
         {
             if (!CanOpenPvPBuyWindow())
             {
-                feedback = "Đã hết giờ mua trang bị.";
+                feedback = GameLocalization.T("Đã hết giờ mua trang bị.", "Buy phase has ended.");
                 return false;
             }
 
             if (currentMoney < cost)
             {
-                feedback = $"Thiếu ${cost - currentMoney:N0} để mua.";
+                int diff = cost - currentMoney;
+                feedback = GameLocalization.T($"Thiếu ${diff:N0} để mua.", $"Need ${diff:N0} more.");
                 return false;
             }
 
@@ -357,7 +360,7 @@ public class WeaponInventory : MonoBehaviour
             if (_matchBridge != null)
                 _ = _matchBridge.RequestServerBuyAsync("armor", "tactical_armor");
 
-            feedback = $"Đã trang bị Giáp +{MaxArmor} AP (-35% ST) [-${cost:N0}]";
+            feedback = GameLocalization.T($"Đã trang bị Giáp +{MaxArmor} AP (-35% ST) [-${cost:N0}]", $"Equipped Armor +{MaxArmor} AP (-35% DMG) [-${cost:N0}]");
             return true;
         }
 
@@ -365,7 +368,8 @@ public class WeaponInventory : MonoBehaviour
         {
             if (currentMoney < cost)
             {
-                feedback = $"Thiếu ${cost - currentMoney:N0} để mua.";
+                int diff = cost - currentMoney;
+                feedback = GameLocalization.T($"Thiếu ${diff:N0} để mua.", $"Need ${diff:N0} more.");
                 return false;
             }
             currentMoney -= cost;
@@ -374,7 +378,7 @@ public class WeaponInventory : MonoBehaviour
         }
 
         _getHit.SetArmor(MaxArmor, notifyBroken: false);
-        feedback = $"Đã trang bị Giáp +{MaxArmor} AP (-35% ST)!";
+        feedback = GameLocalization.T($"Đã trang bị Giáp +{MaxArmor} AP (-35% ST)!", $"Equipped Armor +{MaxArmor} AP (-35% DMG)!");
         return true;
     }
 

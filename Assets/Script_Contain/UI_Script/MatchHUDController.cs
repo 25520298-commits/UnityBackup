@@ -288,8 +288,10 @@ public class MatchHUDController : MonoBehaviour
             matchPillText.richText = true;
             int curRound = Mathf.Max(1, bridge.CurrentRound);
             int ft = Mathf.Max(1, bridge.RoundsToWin);
+            string redName = UITheme.TeamDisplayName("Red").ToUpperInvariant();
+            string blueName = UITheme.TeamDisplayName("Blue").ToUpperInvariant();
             string teamScorePrefix = bridge.IsTeamMode
-                ? $"<color=#F27A67>ĐẤT ĐỎ {bridge.RedRoundWins}</color> - <color=#61D2C6>{bridge.BlueRoundWins} KÊNH XANH</color> · "
+                ? $"<color=#F27A67>{redName} {bridge.RedRoundWins}</color> - <color=#61D2C6>{bridge.BlueRoundWins} {blueName}</color> · "
                 : string.Empty;
 
             if (string.Equals(phase, "BuyPhase", StringComparison.OrdinalIgnoreCase) ||
@@ -297,17 +299,23 @@ public class MatchHUDController : MonoBehaviour
             {
                 int cdSec = Mathf.Max(1, Mathf.CeilToInt(bridge.CountdownSeconds));
                 string pillBuyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
-                string matchPoint = (ft > 1 && bridge.MaxRoundWins == ft - 1) ? " · MATCH POINT" : string.Empty;
-                matchPillText.text = $"{teamScorePrefix}R{curRound} (FT{ft}){matchPoint} · MUA [{pillBuyKey}] · 00:{cdSec:00}";
+                string matchPoint = (ft > 1 && bridge.MaxRoundWins == ft - 1)
+                    ? GameLocalization.T(" · ĐIỂM QUYẾT ĐỊNH", " · MATCH POINT")
+                    : string.Empty;
+                string buyWord = GameLocalization.T("MUA", "BUY");
+                matchPillText.text = $"{teamScorePrefix}R{curRound} (FT{ft}){matchPoint} · {buyWord} [{pillBuyKey}] · 00:{cdSec:00}";
             }
             else if (string.Equals(phase, "RoundEnd", StringComparison.OrdinalIgnoreCase))
             {
                 int reSec = Mathf.Max(1, Mathf.CeilToInt(bridge.RoundEndSeconds));
-                matchPillText.text = $"{teamScorePrefix}ROUND {curRound} KẾT THÚC · ROUND SAU {reSec}s";
+                matchPillText.text = GameLocalization.T(
+                    $"{teamScorePrefix}VÒNG {curRound} KẾT THÚC · VÒNG SAU {reSec}s",
+                    $"{teamScorePrefix}ROUND {curRound} ENDED · NEXT IN {reSec}s");
             }
             else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
             {
-                matchPillText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} · {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()} · CHỜ ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})";
+                string waitWord = GameLocalization.T("CHỜ", "WAIT");
+                matchPillText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} · {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()} · {waitWord} ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})";
             }
             else
             {
@@ -315,7 +323,7 @@ public class MatchHUDController : MonoBehaviour
                 int mm = secLeft / 60;
                 int ss = secLeft % 60;
                 string phaseDisplay = string.Equals(phase, "InProgress", StringComparison.OrdinalIgnoreCase)
-                    ? "LIVE"
+                    ? GameLocalization.T("ĐANG ĐẤU", "LIVE")
                     : phase.ToUpperInvariant();
                 matchPillText.text = $"{teamScorePrefix}R{curRound} (FT{ft}) • {mm:00}:{ss:00} • {phaseDisplay}";
             }
@@ -461,8 +469,8 @@ public class MatchHUDController : MonoBehaviour
             {
                 string buyKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
                 _roundFlashMessage = isMatchPoint
-                    ? $"MATCH POINT · ROUND {curRound} · MUA TRANG BỊ [{buyKey}]"
-                    : $"ROUND {curRound} · MUA TRANG BỊ [{buyKey}]";
+                    ? GameLocalization.T($"ĐIỂM QUYẾT ĐỊNH · VÒNG {curRound} · MUA TRANG BỊ [{buyKey}]", $"MATCH POINT · ROUND {curRound} · BUY PHASE [{buyKey}]")
+                    : GameLocalization.T($"VÒNG {curRound} · MUA TRANG BỊ [{buyKey}]", $"ROUND {curRound} · BUY PHASE [{buyKey}]");
                 _roundFlashAccent = isMatchPoint;
                 _roundFlashTimer = 2.2f;
             }
@@ -471,8 +479,8 @@ public class MatchHUDController : MonoBehaviour
                       string.Equals(_lastAnnouncedPhase, "Countdown", StringComparison.OrdinalIgnoreCase)))
             {
                 _roundFlashMessage = isMatchPoint
-                    ? $"MATCH POINT · VÀO TRẬN! (ROUND {curRound})"
-                    : $"VÀO TRẬN! · ROUND {curRound}";
+                    ? GameLocalization.T($"ĐIỂM QUYẾT ĐỊNH · VÀO TRẬN! (VÒNG {curRound})", $"MATCH POINT · FIGHT! (ROUND {curRound})")
+                    : GameLocalization.T($"VÀO TRẬN! · VÒNG {curRound}", $"FIGHT! · ROUND {curRound}");
                 _roundFlashAccent = true;
                 _roundFlashTimer = 1.8f;
             }
@@ -484,7 +492,9 @@ public class MatchHUDController : MonoBehaviour
         if (bridge.IsSpectating)
         {
             SetBannerTone(false);
-            centerBannerText.text = $"ĐANG THEO DÕI ĐỒNG ĐỘI: {bridge.SpectatingPlayerName.ToUpperInvariant()}";
+            centerBannerText.text = GameLocalization.T(
+                $"ĐANG THEO DÕI ĐỒNG ĐỘI: {bridge.SpectatingPlayerName.ToUpperInvariant()}",
+                $"SPECTATING TEAMMATE: {bridge.SpectatingPlayerName.ToUpperInvariant()}");
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
             return;
         }
@@ -502,11 +512,12 @@ public class MatchHUDController : MonoBehaviour
             {
                 SetBannerTone(false);
                 string tipKey = KeyBindManager.GetKeyDisplayName(GameAction.BuyMenu);
+                int rWin = Mathf.Max(1, bridge.RoundsToWin);
                 string[] tips =
                 {
-                    $"Bên nào thắng {Mathf.Max(1, bridge.RoundsToWin)} round trước sẽ thắng trận.",
-                    "Hạ hết đối thủ để thắng round.",
-                    $"Đầu round, nhấn [{tipKey}] để mua súng và Giáp Vỏ trước khi hết giờ."
+                    GameLocalization.T($"Bên nào thắng {rWin} vòng trước sẽ thắng trận.", $"First side to {rWin} rounds wins the match."),
+                    GameLocalization.T("Hạ hết đối thủ để thắng vòng.", "Eliminate all opponents to win the round."),
+                    GameLocalization.T($"Đầu vòng, nhấn [{tipKey}] để mua súng và Giáp Vỏ trước khi hết giờ.", $"Press [{tipKey}] during buy phase to buy weapons and Armor.")
                 };
                 centerBannerText.text = tips[(int)(Time.unscaledTime / 3f) % tips.Length];
                 if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
@@ -520,7 +531,9 @@ public class MatchHUDController : MonoBehaviour
             string winNm = string.IsNullOrWhiteSpace(bridge.LastRoundWinnerName) ? null : bridge.LastRoundWinnerName;
             string reason = string.IsNullOrWhiteSpace(bridge.LocalLastRewardReason) ? bridge.LastRoundReason : bridge.LocalLastRewardReason;
             int reward = bridge.LocalLastRoundReward;
-            string head = winNm == null ? $"ROUND {roundNo} HÒA" : $"{winNm.ToUpperInvariant()} THẮNG ROUND {roundNo}";
+            string head = winNm == null
+                ? GameLocalization.T($"VÒNG {roundNo} HÒA", $"ROUND {roundNo} DRAW")
+                : GameLocalization.T($"{winNm.ToUpperInvariant()} THẮNG VÒNG {roundNo}", $"{winNm.ToUpperInvariant()} WINS ROUND {roundNo}");
             string why = UITheme.RewardReason(reason);
             centerBannerText.text = reward > 0
                 ? $"{head} · +${reward:N0}{(string.IsNullOrEmpty(why) ? string.Empty : " " + why)}"
@@ -530,7 +543,9 @@ public class MatchHUDController : MonoBehaviour
         else if (string.Equals(phase, "Waiting", StringComparison.OrdinalIgnoreCase))
         {
             SetBannerTone(false);
-            centerBannerText.text = $"ĐANG CHỜ NGƯỜI CHƠI ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})...";
+            centerBannerText.text = GameLocalization.T(
+                $"ĐANG CHỜ NGƯỜI CHƠI ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})...",
+                $"WAITING FOR PLAYERS ({bridge.OnlinePlayerCount}/{bridge.MinPlayers})...");
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else if (bridge.IsLocalPlayerDead)
@@ -547,7 +562,7 @@ public class MatchHUDController : MonoBehaviour
         else if (_armorBrokenBannerTimer > 0f)
         {
             SetBannerTone(false);
-            centerBannerText.text = "Giáp Vỏ đã vỡ! (0/50 AP)";
+            centerBannerText.text = GameLocalization.T("Giáp Vỏ đã vỡ! (0/50 AP)", "Armor Broken! (0/50 AP)");
             if (!centerBannerPanel.activeSelf) centerBannerPanel.SetActive(true);
         }
         else
@@ -576,7 +591,9 @@ public class MatchHUDController : MonoBehaviour
             return;
 
         if (scoreboardTitleText != null)
-            scoreboardTitleText.text = matchEnded ? "MATCH ENDED" : "SCOREBOARD";
+            scoreboardTitleText.text = matchEnded
+                ? GameLocalization.T("KẾT THÚC TRẬN", "MATCH ENDED")
+                : GameLocalization.T("BẢNG ĐIỂM", "SCOREBOARD");
 
         if (scoreboardSubtitleText != null)
         {
@@ -588,8 +605,12 @@ public class MatchHUDController : MonoBehaviour
                     string winTeamLabel = UITheme.TeamDisplayName(bridge.WinningTeam).ToUpperInvariant();
                     if (string.IsNullOrEmpty(winTeamLabel)) winTeamLabel = bridge.WinningTeam.ToUpperInvariant();
                     scoreboardSubtitleText.text = forfeitWin
-                        ? $"KẾT THÚC TRẬN 2v2 · ĐỘI {winTeamLabel} THẮNG (ĐỐI THỦ RỜI TRẬN)"
-                        : $"KẾT THÚC TRẬN 2v2 · ĐỘI {winTeamLabel} THẮNG ({bridge.RedRoundWins} - {bridge.BlueRoundWins})";
+                        ? GameLocalization.T(
+                            $"KẾT THÚC TRẬN 2v2 · ĐỘI {winTeamLabel} THẮNG (ĐỐI THỦ RỜI TRẬN)",
+                            $"2v2 MATCH ENDED · {winTeamLabel} WINS (OPPONENT LEFT)")
+                        : GameLocalization.T(
+                            $"KẾT THÚC TRẬN 2v2 · ĐỘI {winTeamLabel} THẮNG ({bridge.RedRoundWins} - {bridge.BlueRoundWins})",
+                            $"2v2 MATCH ENDED · {winTeamLabel} WINS ({bridge.RedRoundWins} - {bridge.BlueRoundWins})");
                 }
                 else
                 {
@@ -601,15 +622,21 @@ public class MatchHUDController : MonoBehaviour
                     else
                     {
                         scoreboardSubtitleText.text = forfeitWin
-                            ? $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG (ĐỐI THỦ RỜI TRẬN)"
-                            : $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG CHUNG CUỘC";
+                            ? GameLocalization.T(
+                                $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG (ĐỐI THỦ RỜI TRẬN)",
+                                $"MATCH ENDED · {winnerName.ToUpperInvariant()} WINS (OPPONENT LEFT)")
+                            : GameLocalization.T(
+                                $"KẾT THÚC TRẬN · {winnerName.ToUpperInvariant()} THẮNG CHUNG CUỘC",
+                                $"MATCH ENDED · {winnerName.ToUpperInvariant()} WINS THE MATCH");
                     }
                 }
             }
             else
             {
+                string redNm = UITheme.TeamDisplayName("Red").ToUpperInvariant();
+                string blueNm = UITheme.TeamDisplayName("Blue").ToUpperInvariant();
                 string scoreSuffix = bridge.IsTeamMode
-                    ? $" • ĐẤT ĐỎ {bridge.RedRoundWins} - {bridge.BlueRoundWins} KÊNH XANH"
+                    ? $" • {redNm} {bridge.RedRoundWins} - {bridge.BlueRoundWins} {blueNm}"
                     : string.Empty;
                 scoreboardSubtitleText.text = $"{UITheme.ModeDisplayName(bridge.GameMode).ToUpperInvariant()} • {UITheme.MapDisplayName(bridge.MapName).ToUpperInvariant()}{scoreSuffix}";
             }
@@ -626,7 +653,9 @@ public class MatchHUDController : MonoBehaviour
             if (matchEnded)
             {
                 mmrSyncStatusText.gameObject.SetActive(true);
-                mmrSyncStatusText.text = bridge.MmrSynced ? "MMR Synced" : "MMR Syncing...";
+                mmrSyncStatusText.text = bridge.MmrSynced
+                    ? GameLocalization.T("Đã đồng bộ MMR", "MMR Synced")
+                    : GameLocalization.T("Đang đồng bộ MMR...", "MMR Syncing...");
                 mmrSyncStatusText.color = bridge.MmrSynced
                     ? new Color(0.431f, 0.906f, 0.718f, 1f)
                     : new Color(1f, 0.894f, 0.839f, 0.9f);

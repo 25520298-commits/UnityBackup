@@ -126,12 +126,14 @@ public class LoginUI : MonoBehaviour
 
         if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(password))
         {
-            ShowMessageBox("Lỗi", "Vui lòng nhập đầy đủ Email và Mật khẩu!");
+            ShowMessageBox(
+                GameLocalization.T("Lỗi", "Error"),
+                GameLocalization.T("Vui lòng nhập đầy đủ Email và Mật khẩu!", "Please enter both Email and Password!"));
             return;
         }
 
         SetSubmitting(true);
-        if (errorText != null) errorText.text = "Đang đăng nhập...";
+        if (errorText != null) errorText.text = GameLocalization.T("Đang đăng nhập...", "Signing in...");
 
         AuthManager.Instance.Login(email, password,
             (errorMsg) =>

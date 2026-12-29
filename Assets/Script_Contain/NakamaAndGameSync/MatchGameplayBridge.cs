@@ -440,7 +440,9 @@ namespace GameClient.Networking
                     else
                     {
                         _currentPhase = "Waiting";
-                        _statusMessage = $"Đã vào trận {manager.CurrentMatchId} — đang chờ đồng bộ trạng thái...";
+                        _statusMessage = GameLocalization.T(
+                            $"Đã vào trận {manager.CurrentMatchId} — đang chờ đồng bộ trạng thái...",
+                            $"Joined match {manager.CurrentMatchId} — waiting for state sync...");
                         ApplyPhaseInputLock();
                     }
 
@@ -460,7 +462,9 @@ namespace GameClient.Networking
                         !string.IsNullOrEmpty(AuthManager.Instance.NakamaToken))
                     {
                         _currentPhase = "Connecting";
-                        _statusMessage = $"Đang kết nối Socket Nakama ({manager.EndpointSummary})...";
+                        _statusMessage = GameLocalization.T(
+                            $"Đang kết nối Socket Nakama ({manager.EndpointSummary})...",
+                            $"Connecting to Nakama Socket ({manager.EndpointSummary})...");
                         bool connected = await manager.ConnectWithBackendTokensAsync(
                             AuthManager.Instance.NakamaToken,
                             AuthManager.Instance.NakamaRefreshToken);
@@ -468,7 +472,9 @@ namespace GameClient.Networking
                         {
                             _currentPhase = "Error";
                             _statusMessage = string.IsNullOrWhiteSpace(manager.LastErrorMessage)
-                                ? $"Không thể kết nối tới Nakama Server ({manager.EndpointSummary})."
+                                ? GameLocalization.T(
+                                    $"Không thể kết nối tới Nakama Server ({manager.EndpointSummary}).",
+                                    $"Failed to connect to Nakama Server ({manager.EndpointSummary}).")
                                 : manager.LastErrorMessage;
                             return;
                         }
@@ -476,7 +482,9 @@ namespace GameClient.Networking
                     else
                     {
                         _currentPhase = "Offline";
-                        _statusMessage = "Chưa có phiên đăng nhập Nakama (hãy đăng nhập từ LoginUI).";
+                        _statusMessage = GameLocalization.T(
+                            "Chưa có phiên đăng nhập Nakama (hãy đăng nhập từ LoginUI).",
+                            "No active Nakama session (please sign in from LoginUI).");
                         Debug.LogWarning("[MatchGameplayBridge] Chưa có NakamaToken để kết nối.");
                         return;
                     }
@@ -486,20 +494,26 @@ namespace GameClient.Networking
                 string modeToJoin = !string.IsNullOrWhiteSpace(manager.CurrentMatchMode) ? manager.CurrentMatchMode : gameMode;
                 int minReq = string.Equals(modeToJoin, "2v2", StringComparison.OrdinalIgnoreCase) ? 4 : 2;
                 int maxReq = string.Equals(modeToJoin, "2v2", StringComparison.OrdinalIgnoreCase) ? 4 : 2;
-                _statusMessage = $"Đang tìm trận {UITheme.ModeDisplayName(modeToJoin)} ({mapName})...";
+                _statusMessage = GameLocalization.T(
+                    $"Đang tìm trận {UITheme.ModeDisplayName(modeToJoin)} ({mapName})...",
+                    $"Searching for {UITheme.ModeDisplayName(modeToJoin)} ({mapName})...");
                 IMatch joined = await manager.FindAndJoinMatchAsync(modeToJoin, mapName, minReq, maxReq);
                 if (joined == null)
                 {
                     _currentPhase = "Error";
                     _statusMessage = string.IsNullOrWhiteSpace(manager.LastErrorMessage)
-                        ? $"Tìm hoặc vào trận {gameMode}/{mapName} thất bại."
+                        ? GameLocalization.T(
+                            $"Tìm hoặc vào trận {gameMode}/{mapName} thất bại.",
+                            $"Failed to find or join {gameMode}/{mapName}.")
                         : manager.LastErrorMessage;
                 }
             }
             catch (Exception ex)
             {
                 _currentPhase = "Error";
-                _statusMessage = $"Lỗi kết nối trận ({ex.GetType().Name}): {ex.Message}";
+                _statusMessage = GameLocalization.T(
+                    $"Lỗi kết nối trận ({ex.GetType().Name}): {ex.Message}",
+                    $"Match connection error ({ex.GetType().Name}): {ex.Message}");
                 Debug.LogError($"[MatchGameplayBridge] {_statusMessage}\n{ex.StackTrace}");
             }
             finally
@@ -519,7 +533,9 @@ namespace GameClient.Networking
             if (!_hasReceivedStateSync)
             {
                 _currentPhase = "Joined";
-                _statusMessage = match != null ? $"Trận: {match.Id}" : "Đã vào trận";
+                _statusMessage = match != null
+                    ? GameLocalization.T($"Trận: {match.Id}", $"Match: {match.Id}")
+                    : GameLocalization.T("Đã vào trận", "Joined match");
             }
 
             var gm = FindFirstObjectByType<GameManager>();
@@ -542,7 +558,9 @@ namespace GameClient.Networking
         private void HandleOpponentLeft(IUserPresence presence)
         {
             if (presence == null) return;
-            AddKillFeedText($"{ResolveUsername(presence.UserId, presence.Username)} đã rời trận");
+            AddKillFeedText(GameLocalization.T(
+                $"{ResolveUsername(presence.UserId, presence.Username)} đã rời trận",
+                $"{ResolveUsername(presence.UserId, presence.Username)} left the match"));
         }
 
         private void HandleSocketClosed(string reason)
@@ -551,8 +569,10 @@ namespace GameClient.Networking
             _currentPhase = "Disconnected";
             string fallback = NakamaManager.Instance != null && !string.IsNullOrWhiteSpace(NakamaManager.Instance.LastErrorMessage)
                 ? NakamaManager.Instance.LastErrorMessage
-                : "Kết nối WebSocket tới Nakama bị đóng (xem Unity Console / docker logs fps-nakama-1).";
-            _statusMessage = $"Mất kết nối Nakama: {(string.IsNullOrWhiteSpace(reason) ? fallback : reason)}";
+                : GameLocalization.T("Kết nối WebSocket tới Nakama bị đóng.", "Nakama WebSocket connection closed.");
+            _statusMessage = GameLocalization.T(
+                $"Mất kết nối Nakama: {(string.IsNullOrWhiteSpace(reason) ? fallback : reason)}",
+                $"Disconnected from Nakama: {(string.IsNullOrWhiteSpace(reason) ? fallback : reason)}");
             Cursor.visible = true;
             Cursor.lockState = CursorLockMode.None;
             OnStateUpdated?.Invoke();
@@ -560,7 +580,9 @@ namespace GameClient.Networking
 
         private void HandleMatchError(string err)
         {
-            _statusMessage = string.IsNullOrWhiteSpace(err) ? "Lỗi mạng Nakama không xác định." : $"Lỗi mạng: {err}";
+            _statusMessage = string.IsNullOrWhiteSpace(err)
+                ? GameLocalization.T("Lỗi mạng Nakama không xác định.", "Unknown Nakama network error.")
+                : GameLocalization.T($"Lỗi mạng: {err}", $"Network error: {err}");
             Debug.LogWarning($"[MatchGameplayBridge] {_statusMessage}");
             OnStateUpdated?.Invoke();
         }
@@ -972,9 +994,10 @@ namespace GameClient.Networking
                 string killerName = ResolveUsername(attackerId, null);
                 string victimName = ResolveUsername(targetId, null);
                 // [T6] Kill feed theo T5: "Meowbel hạ Dylan · Súng trường"
-                string hsSuffix = dmg.isHeadshot ? " · Headshot" : string.Empty;
+                string hsSuffix = dmg.isHeadshot ? GameLocalization.T(" · Chí mạng", " · Headshot") : string.Empty;
                 string weaponLabel = UITheme.WeaponClassLabel(dmg.weaponId);
-                AddKillFeedText($"{killerName} hạ {victimName} · {weaponLabel}{hsSuffix}");
+                string verb = GameLocalization.T("hạ", "eliminated");
+                AddKillFeedText($"{killerName} {verb} {victimName} · {weaponLabel}{hsSuffix}");
                 OnStateUpdated?.Invoke();
             }
         }

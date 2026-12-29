@@ -25,74 +25,88 @@ public static class UITheme
     // ---- Tên hiển thị (Harvest League) -------------------------------------
     public static string MapDisplayName(string sceneOrMap)
     {
-        if (string.IsNullOrWhiteSpace(sceneOrMap)) return "Bến Kho Lạnh";
+        if (string.IsNullOrWhiteSpace(sceneOrMap)) return GameLocalization.T("Bến Kho Lạnh", "Cold Storage Yard");
         switch (sceneOrMap.Trim())
         {
-            case "Map1": return "Bến Kho Lạnh";
-            case "Map_DesertArena": return "Trạm Cát Khô";
-            case "Random": return "Ngẫu nhiên";
+            case "Map1": return GameLocalization.T("Bến Kho Lạnh", "Cold Storage Yard");
+            case "Map_DesertArena": return GameLocalization.T("Trạm Cát Khô", "Arid Sand Station");
+            case "Random": return GameLocalization.T("Ngẫu nhiên", "Random");
             default: return sceneOrMap;
         }
     }
 
     public static string ModeDisplayName(string gameMode)
     {
-        if (string.IsNullOrWhiteSpace(gameMode)) return "Đấu Đơn 1v1";
+        if (string.IsNullOrWhiteSpace(gameMode)) return GameLocalization.T("Đấu Đơn 1v1", "1v1 Duel");
         string m = gameMode.Trim().ToUpperInvariant();
-        if (m == "1V1") return "Đấu Đơn 1v1";
-        if (m == "2V2") return "Đấu Đội 2v2";
-        if (m == "TDM" || m == "TEAMDEATHMATCH") return "Trận Liên Đội";
-        if (m == "PVE" || m == "TRAINING") return "Phòng Tập PvE";
-        return "Vòng Tuyển Cá Nhân";
+        if (m == "1V1") return GameLocalization.T("Đấu Đơn 1v1", "1v1 Duel");
+        if (m == "2V2") return GameLocalization.T("Đấu Đội 2v2", "2v2 Team");
+        if (m == "TDM" || m == "TEAMDEATHMATCH") return GameLocalization.T("Trận Liên Đội", "Team Deathmatch");
+        if (m == "PVE" || m == "TRAINING") return GameLocalization.T("Phòng Tập PvE", "PvE Training");
+        return GameLocalization.T("Vòng Tuyển Cá Nhân", "Solo Skirmish");
     }
 
     public static string TeamDisplayName(string team)
     {
-        if (string.Equals(team, "Red", System.StringComparison.OrdinalIgnoreCase)) return "Đất Đỏ";
-        if (string.Equals(team, "Blue", System.StringComparison.OrdinalIgnoreCase)) return "Kênh Xanh";
+        if (string.Equals(team, "Red", System.StringComparison.OrdinalIgnoreCase)) return GameLocalization.T("Đất Đỏ", "Red Soil");
+        if (string.Equals(team, "Blue", System.StringComparison.OrdinalIgnoreCase)) return GameLocalization.T("Kênh Xanh", "Blue Canal");
         return string.Empty;
     }
 
     /// <summary>Server gửi loại súng (rifle, smg...) trong OP_DAMAGE -> nhãn ngắn cho kill feed.</summary>
     public static string WeaponClassLabel(string weaponClassOrId)
     {
-        if (string.IsNullOrWhiteSpace(weaponClassOrId)) return "súng";
+        if (string.IsNullOrWhiteSpace(weaponClassOrId)) return GameLocalization.T("súng", "weapon");
         switch (weaponClassOrId.Trim().ToLowerInvariant())
         {
-            case "rifle": case "ak47": case "m16a1": return "Súng trường";
-            case "smg": case "hk_mp5": return "Tiểu liên";
-            case "pistol": case "fn_five_seven": return "Súng lục";
+            case "rifle": case "ak47": case "m16a1": return GameLocalization.T("Súng trường", "Rifle");
+            case "smg": case "hk_mp5": return GameLocalization.T("Tiểu liên", "SMG");
+            case "pistol": case "fn_five_seven": return GameLocalization.T("Súng lục", "Pistol");
             case "shotgun": return "Shotgun";
-            case "sniper": case "barrett_m82a1": return "Bắn tỉa";
+            case "sniper": case "barrett_m82a1": return GameLocalization.T("Bắn tỉa", "Sniper");
             default: return weaponClassOrId;
         }
     }
 
-    /// <summary>Lý do thưởng tiền (server gửi tiếng Anh) -> tiếng Việt, giữ nguyên nếu không biết.</summary>
+    /// <summary>Lý do thưởng tiền (server gửi tiếng Anh) -> tiếng Việt/Anh theo cài đặt.</summary>
     public static string RewardReason(string reason)
     {
         if (string.IsNullOrWhiteSpace(reason)) return string.Empty;
         string r = reason.Trim().ToLowerInvariant();
-        if (r.Contains("loss")) return "hỗ trợ tái trang bị";
-        if (r.Contains("win")) return "thưởng thắng round";
-        if (r.Contains("kill")) return "thưởng hạ gục";
+        if (r.Contains("loss")) return GameLocalization.T("hỗ trợ tái trang bị", "loss bonus");
+        if (r.Contains("win")) return GameLocalization.T("thưởng thắng vòng", "round win bonus");
+        if (r.Contains("kill")) return GameLocalization.T("thưởng hạ gục", "elimination bonus");
         return reason;
     }
 
     // ===== [Vòng 4 — T12] Nội dung Harvest League (ChatGPT T8: _agents/chatgpt/T8_onboarding_copy.md) =====
     public const string LeagueName = "HARVEST LEAGUE";
-    public const string Tagline = "Khoai lang vào giải, thắng năm round để giữ mùa vụ.";
-    public const string IntroLogin = "Harvest League là giải đấu mô phỏng của các hợp tác xã khoai lang.";
-    public const string IntroMenuTeams = "Đất Đỏ và Kênh Xanh tranh quyền ưu tiên dùng kho lạnh trước đợt nắng nóng.";
-    public const string IntroMenuGear = "Súng lơ lửng nhờ ngàm từ tính.";
+    public static string Tagline => GameLocalization.T(
+        "Khoai lang vào giải, thắng năm vòng để giữ mùa vụ.",
+        "Sweet potatoes enter the league; win five rounds to keep the harvest.");
+    public static string IntroLogin => GameLocalization.T(
+        "Harvest League là giải đấu mô phỏng của các hợp tác xã khoai lang.",
+        "Harvest League is the tactical tournament of the sweet potato cooperatives.");
+    public static string IntroMenuTeams => GameLocalization.T(
+        "Đất Đỏ và Kênh Xanh tranh quyền ưu tiên dùng kho lạnh trước đợt nắng nóng.",
+        "Red Soil and Blue Canal compete for cold-storage priority before the heatwave.");
+    public static string IntroMenuGear => GameLocalization.T(
+        "Súng lơ lửng nhờ ngàm từ tính.",
+        "Weapons hover via magnetic mounts.");
 
     /// <summary>Mô tả ngắn của map cho thẻ chờ/tải map.</summary>
     public static string MapDescription(string sceneName)
     {
         switch (sceneName)
         {
-            case "Map1": return "Những container từng chở khoai đi phân phối nay dựng thành sân thi đấu.";
-            case "Map_DesertArena": return "Sân thi đấu nằm cạnh một trạm tưới bỏ hoang giữa vùng cát khô.";
+            case "Map1":
+                return GameLocalization.T(
+                    "Những container từng chở khoai đi phân phối nay dựng thành sân thi đấu.",
+                    "Cargo containers that once shipped potatoes now form a tactical arena.");
+            case "Map_DesertArena":
+                return GameLocalization.T(
+                    "Sân thi đấu nằm cạnh một trạm tưới bỏ hoang giữa vùng cát khô.",
+                    "An arena beside an abandoned irrigation station in the dry sands.");
             default: return string.Empty;
         }
     }
@@ -102,8 +116,14 @@ public static class UITheme
     {
         switch (sceneName)
         {
-            case "Map1": return "Nấp sau container và kiểm tra góc khuất trước khi băng qua lối trống.";
-            case "Map_DesertArena": return "Chọn chỗ nấp tiếp theo trước khi băng qua khoảng trống.";
+            case "Map1":
+                return GameLocalization.T(
+                    "Nấp sau container và kiểm tra góc khuất trước khi băng qua lối trống.",
+                    "Use container cover and check blind corners before crossing open lanes.");
+            case "Map_DesertArena":
+                return GameLocalization.T(
+                    "Chọn chỗ nấp tiếp theo trước khi băng qua khoảng trống.",
+                    "Pick your next cover before crossing open ground.");
             default: return string.Empty;
         }
     }

@@ -110,12 +110,15 @@ public class MainMenuUI : MonoBehaviour
                 nameToDisplay = "Guest";
             }
 
-            usernameText.text = "Chào, " + nameToDisplay;
+            _cachedMenuGreetingName = nameToDisplay;
+            usernameText.text = GameLocalization.T("Chào, ", "Welcome, ") + nameToDisplay;
         }
 
         BuildLeagueBrand();
         LoadSavedModePreference();
         BuildModeSelectorUI();
+        GameSettingsManager.EnsureInstance().OnSettingsChanged += RefreshMenuLanguage;
+        RefreshMenuLanguage();
 
         // 3. Khởi tạo Matchmaking Overlay
         CacheBackgroundMenuButtons();
@@ -163,6 +166,8 @@ public class MainMenuUI : MonoBehaviour
 
     void OnDestroy()
     {
+        if (GameSettingsManager.Instance != null)
+            GameSettingsManager.Instance.OnSettingsChanged -= RefreshMenuLanguage;
         UnsubscribeNakamaEvents();
     }
 
@@ -340,13 +345,19 @@ public class MainMenuUI : MonoBehaviour
             switch (_selectedMode)
             {
                 case MatchModeOption.Mode2v2:
-                    _modeSummaryText.text = "<color=#F69476><b>2v2 ĐẤU ĐỘI</b></color> · 4 người chơi · Đất Đỏ vs Kênh Xanh (FT5)";
+                    _modeSummaryText.text = GameLocalization.T(
+                        "<color=#F69476><b>2v2 ĐẤU ĐỘI</b></color> · 4 người chơi · Đất Đỏ vs Kênh Xanh (FT5)",
+                        "<color=#F69476><b>2v2 TEAM</b></color> · 4 Players · Red Soil vs Blue Canal (FT5)");
                     break;
                 case MatchModeOption.ModePvE:
-                    _modeSummaryText.text = "<color=#61D2C6><b>PvE PHÒNG TẬP</b></color> · Đấu Bot AI · Luyện ngắm & thử vũ khí";
+                    _modeSummaryText.text = GameLocalization.T(
+                        "<color=#61D2C6><b>PvE PHÒNG TẬP</b></color> · Đấu Bot AI · Luyện ngắm & thử vũ khí",
+                        "<color=#61D2C6><b>PvE TRAINING</b></color> · AI Bots · Aim & Weapon Practice");
                     break;
                 default:
-                    _modeSummaryText.text = "<color=#FFC85A><b>1v1 ĐẤU ĐƠN</b></color> · 2 người chơi · Thắng 5 round (Map ngẫu nhiên)";
+                    _modeSummaryText.text = GameLocalization.T(
+                        "<color=#FFC85A><b>1v1 ĐẤU ĐƠN</b></color> · 2 người chơi · Thắng 5 vòng (Map ngẫu nhiên)",
+                        "<color=#FFC85A><b>1v1 DUEL</b></color> · 2 Players · First to 5 Rounds (Random Map)");
                     break;
             }
         }
@@ -356,16 +367,43 @@ public class MainMenuUI : MonoBehaviour
             switch (_selectedMode)
             {
                 case MatchModeOption.Mode2v2:
-                    _playMatchButtonLabel.text = "PLAY 2V2 MATCH";
+                    _playMatchButtonLabel.text = GameLocalization.T("CHƠI ĐẤU ĐỘI 2V2", "PLAY 2V2 MATCH");
                     break;
                 case MatchModeOption.ModePvE:
-                    _playMatchButtonLabel.text = "PLAY PvE TRAINING";
+                    _playMatchButtonLabel.text = GameLocalization.T("VÀO PHÒNG TẬP PvE", "PLAY PvE TRAINING");
                     break;
                 default:
-                    _playMatchButtonLabel.text = "PLAY 1V1 MATCH";
+                    _playMatchButtonLabel.text = GameLocalization.T("CHƠI ĐẤU ĐƠN 1V1", "PLAY 1V1 MATCH");
                     break;
             }
         }
+    }
+
+    private string _cachedMenuGreetingName = "Player";
+    private TMP_Text _leagueBrandMenuLabel;
+
+    private void RefreshMenuLanguage()
+    {
+        if (usernameText != null)
+            usernameText.text = GameLocalization.T("Chào, ", "Welcome, ") + _cachedMenuGreetingName;
+
+        if (_leagueBrandMenuLabel != null)
+            _leagueBrandMenuLabel.text = $"<b>{UITheme.LeagueName}</b> · {UITheme.Tagline}\n<size=85%>{UITheme.IntroMenuTeams} {UITheme.IntroMenuGear}</size>";
+
+        RefreshModeSelectorVisuals();
+
+        SetMenuButtonText("LeaderboardButton", GameLocalization.T("BẢNG XẾP HẠNG", "LEADERBOARD"));
+        SetMenuButtonText("SettingsButton", GameLocalization.T("CÀI ĐẶT", "SETTINGS"));
+        SetMenuButtonText("LogOutButton", GameLocalization.T("ĐĂNG XUẤT", "LOG OUT"));
+        SetMenuButtonText("ExitButton", GameLocalization.T("THOÁT", "EXIT"));
+    }
+
+    private void SetMenuButtonText(string buttonObjName, string label)
+    {
+        GameObject go = GameObject.Find(buttonObjName);
+        if (go == null) return;
+        TMP_Text tmp = go.GetComponentInChildren<TMP_Text>(true);
+        if (tmp != null) tmp.text = label;
     }
 
     private static void ApplyPillVisual(Image bg, TMP_Text lbl, bool selected, Color activeBg, Color inactiveBg, Color activeTxt, Color inactiveTxt)
@@ -795,6 +833,7 @@ public class MainMenuUI : MonoBehaviour
             new Vector2(0f, 46f), new Vector2(1200f, 64f), 17f, new Color(1f, 0.953f, 0.859f, 0.8f),
             usernameText != null ? usernameText.font : null);
         label.richText = true;
+        _leagueBrandMenuLabel = label;
         label.text = $"<b>{UITheme.LeagueName}</b> · {UITheme.Tagline}\n<size=85%>{UITheme.IntroMenuTeams} {UITheme.IntroMenuGear}</size>";
         label.transform.SetAsFirstSibling(); // nằm dưới overlay ghép trận/bảng xếp hạng
     }
@@ -804,9 +843,10 @@ public class MainMenuUI : MonoBehaviour
     {
         string desc = UITheme.MapDescription(sceneName);
         string tip = UITheme.MapTip(sceneName);
+        string tipPrefix = GameLocalization.T("Mẹo:", "Tip:");
         var sb = new StringBuilder(headline);
         if (!string.IsNullOrEmpty(desc)) sb.Append("\n<size=72%>").Append(desc).Append("</size>");
-        if (!string.IsNullOrEmpty(tip)) sb.Append("\n<size=72%><color=#FFC85A>Mẹo:</color> ").Append(tip).Append("</size>");
+        if (!string.IsNullOrEmpty(tip)) sb.Append("\n<size=72%><color=#FFC85A>").Append(tipPrefix).Append("</color> ").Append(tip).Append("</size>");
         return sb.ToString();
     }
 
@@ -969,7 +1009,9 @@ public class MainMenuUI : MonoBehaviour
     private void UpdatePlayersLabel(int currentCount, int requiredCount)
     {
         if (matchmakingPlayersText != null)
-            matchmakingPlayersText.text = $"{currentCount} / {requiredCount} người chơi ({_activeQueueMode.ToUpperInvariant()})";
+            matchmakingPlayersText.text = GameLocalization.T(
+                $"{currentCount} / {requiredCount} người chơi ({_activeQueueMode.ToUpperInvariant()})",
+                $"{currentCount} / {requiredCount} players ({_activeQueueMode.ToUpperInvariant()})");
     }
 
     // ==================== NÚT ĐĂNG XUẤT ====================

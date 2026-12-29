@@ -8,6 +8,12 @@ using UnityEngine;
 using UnityEngine.Audio;
 using UnityEngine.SceneManagement;
 
+public enum GameLanguage
+{
+    Vietnamese = 0,
+    English = 1
+}
+
 /// <summary>
 /// Singleton persistent settings manager (DontDestroyOnLoad) across all scenes.
 /// Persists Controls, Audio, and Video (local-only) in PlayerPrefs, auto-applies
@@ -25,12 +31,14 @@ public class GameSettingsManager : MonoBehaviour
     public const float DefaultMasterVolume = 1.0f;
     public const float DefaultSfxVolume = 1.0f;
     public const float DefaultBgmVolume = 0.8f;
+    public const GameLanguage DefaultLanguage = GameLanguage.Vietnamese;
 
     private const string KeySensitivity = "MouseSensitivity";
     private const string KeyInvertY = "Settings_InvertY";
     private const string KeyMasterVolume = "Settings_MasterVolume";
     private const string KeySfxVolume = "Settings_SfxVolume";
     private const string KeyBgmVolume = "Settings_BgmVolume";
+    private const string KeyLanguage = "Settings_Language";
     private const string KeyResWidth = "Settings_ResWidth";
     private const string KeyResHeight = "Settings_ResHeight";
     private const string KeyRefreshRate = "Settings_RefreshRate";
@@ -47,6 +55,8 @@ public class GameSettingsManager : MonoBehaviour
     public float MasterVolume { get; private set; } = DefaultMasterVolume;
     public float SfxVolume { get; private set; } = DefaultSfxVolume;
     public float BgmVolume { get; private set; } = DefaultBgmVolume;
+    public GameLanguage Language { get; private set; } = DefaultLanguage;
+    public bool IsEnglish => Language == GameLanguage.English;
 
     public float EffectiveSfxVolume => MasterVolume * SfxVolume;
     public float EffectiveBgmVolume => MasterVolume * BgmVolume;
@@ -59,6 +69,7 @@ public class GameSettingsManager : MonoBehaviour
     public FullScreenMode DisplayMode { get; private set; } = FullScreenMode.FullScreenWindow;
 
     public event Action OnSettingsChanged;
+    public event Action<GameLanguage> OnLanguageChanged;
 
     public struct ResolutionOption
     {
@@ -77,6 +88,7 @@ public class GameSettingsManager : MonoBehaviour
         public float masterVolume = DefaultMasterVolume;
         public float sfxVolume = DefaultSfxVolume;
         public float bgmVolume = DefaultBgmVolume;
+        public int language = (int)DefaultLanguage;
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -152,6 +164,8 @@ public class GameSettingsManager : MonoBehaviour
         MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(KeyMasterVolume, DefaultMasterVolume));
         SfxVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(KeySfxVolume, DefaultSfxVolume));
         BgmVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(KeyBgmVolume, DefaultBgmVolume));
+        int langInt = PlayerPrefs.GetInt(KeyLanguage, (int)DefaultLanguage);
+        Language = Enum.IsDefined(typeof(GameLanguage), langInt) ? (GameLanguage)langInt : DefaultLanguage;
 
         Resolution native = Screen.currentResolution;
         int nativeRefresh = Mathf.Max(30, Mathf.RoundToInt((float)native.refreshRateRatio.value));
@@ -172,6 +186,7 @@ public class GameSettingsManager : MonoBehaviour
         PlayerPrefs.SetFloat(KeyMasterVolume, MasterVolume);
         PlayerPrefs.SetFloat(KeySfxVolume, SfxVolume);
         PlayerPrefs.SetFloat(KeyBgmVolume, BgmVolume);
+        PlayerPrefs.SetInt(KeyLanguage, (int)Language);
 
         PlayerPrefs.SetInt(KeyResWidth, ResolutionWidth);
         PlayerPrefs.SetInt(KeyResHeight, ResolutionHeight);
@@ -239,6 +254,24 @@ public class GameSettingsManager : MonoBehaviour
             PlayerPrefs.Save();
         }
         ApplyAudioSettings();
+        OnSettingsChanged?.Invoke();
+    }
+
+    public void SetLanguage(GameLanguage language, bool save = true)
+    {
+        if (!Enum.IsDefined(typeof(GameLanguage), language))
+            language = DefaultLanguage;
+
+        if (Language == language)
+            return;
+
+        Language = language;
+        if (save)
+        {
+            PlayerPrefs.SetInt(KeyLanguage, (int)Language);
+            PlayerPrefs.Save();
+        }
+        OnLanguageChanged?.Invoke(Language);
         OnSettingsChanged?.Invoke();
     }
 
@@ -457,7 +490,8 @@ public class GameSettingsManager : MonoBehaviour
             invertY = InvertY,
             masterVolume = MasterVolume,
             sfxVolume = SfxVolume,
-            bgmVolume = BgmVolume
+            bgmVolume = BgmVolume,
+            language = (int)Language
         };
         return JsonUtility.ToJson(dto);
     }
@@ -481,6 +515,8 @@ public class GameSettingsManager : MonoBehaviour
             MasterVolume = Mathf.Clamp01(dto.masterVolume);
             SfxVolume = Mathf.Clamp01(dto.sfxVolume);
             BgmVolume = Mathf.Clamp01(dto.bgmVolume);
+            if (Enum.IsDefined(typeof(GameLanguage), dto.language))
+                Language = (GameLanguage)dto.language;
 
             if (saveLocal)
                 SaveToPlayerPrefs();

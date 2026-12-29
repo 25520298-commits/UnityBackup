@@ -127,8 +127,12 @@ public class KeyBindManager : MonoBehaviour
             SetBinding(target, k, out GameAction? swappedWith);
 
             string msg = swappedWith.HasValue
-                ? $"Đã gán [{GetKeyDisplayName(target)}] cho {GetActionDisplayName(target)} (hoán đổi với {GetActionDisplayName(swappedWith.Value)})."
-                : $"Đã gán [{GetKeyDisplayName(target)}] cho {GetActionDisplayName(target)}.";
+                ? GameLocalization.T(
+                    $"Đã gán [{GetKeyDisplayName(target)}] cho {GetActionDisplayName(target)} (hoán đổi với {GetActionDisplayName(swappedWith.Value)}).",
+                    $"Bound [{GetKeyDisplayName(target)}] to {GetActionDisplayName(target)} (swapped with {GetActionDisplayName(swappedWith.Value)}).")
+                : GameLocalization.T(
+                    $"Đã gán [{GetKeyDisplayName(target)}] cho {GetActionDisplayName(target)}.",
+                    $"Bound [{GetKeyDisplayName(target)}] to {GetActionDisplayName(target)}.");
 
             Action<string> cb = _onListenFeedback;
             _onListenFeedback = null;
@@ -242,7 +246,7 @@ public class KeyBindManager : MonoBehaviour
         Action<string> cb = _onListenFeedback;
         _onListenFeedback = null;
         OnBindingsChanged?.Invoke();
-        cb?.Invoke("Đã hủy đổi phím.");
+        cb?.Invoke(GameLocalization.T("Đã hủy đổi phím.", "Key rebind cancelled."));
     }
 
     public void ResetToDefaults()
@@ -286,19 +290,19 @@ public class KeyBindManager : MonoBehaviour
     {
         switch (action)
         {
-            case GameAction.MoveForward: return "Tiến lên (Move Forward)";
-            case GameAction.MoveBackward: return "Lùi lại (Move Backward)";
-            case GameAction.MoveLeft: return "Sang trái (Move Left)";
-            case GameAction.MoveRight: return "Sang phải (Move Right)";
-            case GameAction.Sprint: return "Chạy nhanh (Sprint)";
-            case GameAction.Jump: return "Nhảy (Jump)";
-            case GameAction.Fire: return "Bắn (Fire)";
-            case GameAction.Aim: return "Ngắm Zoom (Aim)";
-            case GameAction.Reload: return "Nạp đạn (Reload)";
-            case GameAction.BuyMenu: return "Mở Buy Menu";
-            case GameAction.Scoreboard: return "Bảng điểm (Scoreboard)";
-            case GameAction.Chat: return "Mở Chat";
-            case GameAction.ControlsHint: return "Hiện hướng dẫn (Hints)";
+            case GameAction.MoveForward: return GameLocalization.T("Tiến lên", "Move Forward");
+            case GameAction.MoveBackward: return GameLocalization.T("Lùi lại", "Move Backward");
+            case GameAction.MoveLeft: return GameLocalization.T("Sang trái", "Move Left");
+            case GameAction.MoveRight: return GameLocalization.T("Sang phải", "Move Right");
+            case GameAction.Sprint: return GameLocalization.T("Chạy nhanh", "Sprint");
+            case GameAction.Jump: return GameLocalization.T("Nhảy", "Jump");
+            case GameAction.Fire: return GameLocalization.T("Bắn", "Fire");
+            case GameAction.Aim: return GameLocalization.T("Ngắm Zoom", "Aim Zoom");
+            case GameAction.Reload: return GameLocalization.T("Nạp đạn", "Reload");
+            case GameAction.BuyMenu: return GameLocalization.T("Mở cửa hàng", "Buy Menu");
+            case GameAction.Scoreboard: return GameLocalization.T("Bảng điểm", "Scoreboard");
+            case GameAction.Chat: return GameLocalization.T("Mở khung chat", "Open Chat");
+            case GameAction.ControlsHint: return GameLocalization.T("Hiện hướng dẫn", "Toggle Controls Hint");
             default: return action.ToString();
         }
     }

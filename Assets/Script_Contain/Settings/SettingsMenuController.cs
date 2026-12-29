@@ -65,6 +65,7 @@ public class SettingsMenuController : MonoBehaviour
     private static readonly Color TabInactiveText = new Color(1f, 1f, 1f, 0.68f);
 
     private readonly Dictionary<GameAction, TextMeshProUGUI> _keybindValueTexts = new Dictionary<GameAction, TextMeshProUGUI>();
+    private readonly Dictionary<GameAction, TextMeshProUGUI> _keybindActionLabels = new Dictionary<GameAction, TextMeshProUGUI>();
     private readonly Dictionary<GameAction, Image> _keybindButtonBgs = new Dictionary<GameAction, Image>();
     private List<GameSettingsManager.ResolutionOption> _resolutions = new List<GameSettingsManager.ResolutionOption>();
     private CanvasGroup _canvasGroup;
@@ -73,6 +74,14 @@ public class SettingsMenuController : MonoBehaviour
     private bool _isRefreshingUI;
     private bool _listenersBound;
     private bool _keybindRowsBuilt;
+    private bool _languageRowBuilt;
+    private TextMeshProUGUI _languageLabelText;
+    private Button _viLangButton;
+    private Button _enLangButton;
+    private Image _viLangBg;
+    private Image _enLangBg;
+    private TextMeshProUGUI _viLangText;
+    private TextMeshProUGUI _enLangText;
 
     private void Awake()
     {
@@ -85,6 +94,7 @@ public class SettingsMenuController : MonoBehaviour
         _trainingManager = FindFirstObjectByType<TrainingManager>();
 
         SetupSceneContextVisibility();
+        EnsureLanguageRow();
         BindUIListeners();
         BuildKeybindRowsIfNeeded();
         SelectTab(0);
@@ -219,6 +229,7 @@ public class SettingsMenuController : MonoBehaviour
 
             PopulateVideoDropdowns(settings);
             RefreshKeybindLabels();
+            ApplySettingsPanelLanguage();
         }
         finally
         {
@@ -304,9 +315,9 @@ public class SettingsMenuController : MonoBehaviour
             displayModeDropdown.ClearOptions();
             displayModeDropdown.AddOptions(new List<string>
             {
-                "Không viền (Borderless)",
-                "Toàn màn hình (Fullscreen)",
-                "Cửa sổ (Windowed)"
+                GameLocalization.T("Không viền", "Borderless"),
+                GameLocalization.T("Toàn màn hình", "Fullscreen"),
+                GameLocalization.T("Cửa sổ", "Windowed")
             });
 
             int modeIndex = settings.DisplayMode switch
@@ -382,7 +393,9 @@ public class SettingsMenuController : MonoBehaviour
 
         settings.ApplyVideoSettings(width, height, refresh, mode, save: true);
         if (videoFeedbackText != null)
-            videoFeedbackText.text = $"Đã áp dụng: {width}x{height} ({refresh}Hz)";
+            videoFeedbackText.text = GameLocalization.T(
+                $"Đã áp dụng: {width}x{height} ({refresh}Hz)",
+                $"Applied: {width}x{height} ({refresh}Hz)");
     }
 
     private void OnResetDefaultsClicked()
@@ -391,9 +404,9 @@ public class SettingsMenuController : MonoBehaviour
         KeyBindManager.EnsureInstance().ResetToDefaults();
         RefreshUIFromSettings();
         if (videoFeedbackText != null)
-            videoFeedbackText.text = "Đã khôi phục cài đặt mặc định.";
+            videoFeedbackText.text = GameLocalization.T("Đã khôi phục cài đặt mặc định.", "Restored default settings.");
         if (keybindFeedbackText != null)
-            keybindFeedbackText.text = "Đã đặt lại phím mặc định.";
+            keybindFeedbackText.text = GameLocalization.T("Đã đặt lại phím mặc định.", "Keybinds reset to defaults.");
     }
 
     private void OnResetKeybindsOnlyClicked()
@@ -401,7 +414,7 @@ public class SettingsMenuController : MonoBehaviour
         KeyBindManager.EnsureInstance().ResetToDefaults();
         RefreshKeybindLabels();
         if (keybindFeedbackText != null)
-            keybindFeedbackText.text = "Đã đặt lại toàn bộ phím về mặc định.";
+            keybindFeedbackText.text = GameLocalization.T("Đã đặt lại toàn bộ phím về mặc định.", "All keybinds reset to defaults.");
     }
 
     private void BuildKeybindRowsIfNeeded()
@@ -488,6 +501,7 @@ public class SettingsMenuController : MonoBehaviour
             GameAction captured = act;
             btn.onClick.AddListener(() => HandleRebindButtonClicked(captured));
 
+            _keybindActionLabels[act] = lblTmp;
             _keybindValueTexts[act] = valTmp;
             _keybindButtonBgs[act] = btnImg;
         }
@@ -499,7 +513,9 @@ public class SettingsMenuController : MonoBehaviour
     private void HandleRebindButtonClicked(GameAction action)
     {
         if (keybindFeedbackText != null)
-            keybindFeedbackText.text = $"Đang chờ phím cho [{KeyBindManager.GetActionDisplayName(action)}]... (ESC để hủy)";
+            keybindFeedbackText.text = GameLocalization.T(
+                $"Đang chờ phím cho [{KeyBindManager.GetActionDisplayName(action)}]... (ESC để hủy)",
+                $"Press a key for [{KeyBindManager.GetActionDisplayName(action)}]... (ESC to cancel)");
 
         KeyBindManager.EnsureInstance().BeginListening(action, msg =>
         {
@@ -515,6 +531,12 @@ public class SettingsMenuController : MonoBehaviour
         if (!_keybindRowsBuilt)
             BuildKeybindRowsIfNeeded();
 
+        foreach (var kvp in _keybindActionLabels)
+        {
+            if (kvp.Value != null)
+                kvp.Value.text = KeyBindManager.GetActionDisplayName(kvp.Key);
+        }
+
         foreach (var kvp in _keybindValueTexts)
         {
             GameAction act = kvp.Key;
@@ -522,12 +544,195 @@ public class SettingsMenuController : MonoBehaviour
             if (tmp == null) continue;
 
             bool listeningThis = KeyBindManager.IsListeningForKey && KeyBindManager.ListeningAction == act;
-            tmp.text = listeningThis ? "Press any key..." : KeyBindManager.GetKeyDisplayName(act);
+            tmp.text = listeningThis
+                ? GameLocalization.T("Nhấn phím bất kỳ...", "Press any key...")
+                : KeyBindManager.GetKeyDisplayName(act);
             tmp.color = listeningThis ? new Color(1f, 0.894f, 0.839f, 1f) : Color.white;
 
             if (_keybindButtonBgs.TryGetValue(act, out Image bg) && bg != null)
                 bg.color = listeningThis ? TabActiveBg : TabInactiveBg;
         }
+    }
+
+    private void EnsureLanguageRow()
+    {
+        if (_languageRowBuilt || controlsTabContent == null)
+            return;
+        _languageRowBuilt = true;
+
+        Transform sensRow = controlsTabContent.transform.Find("SensitivityRow");
+        if (sensRow is RectTransform sensRt)
+            sensRt.anchoredPosition = new Vector2(sensRt.anchoredPosition.x, 148f);
+
+        Transform invRow = controlsTabContent.transform.Find("InvertYRow");
+        if (invRow is RectTransform invRt)
+            invRt.anchoredPosition = new Vector2(invRt.anchoredPosition.x, 96f);
+
+        var rowGo = new GameObject("LanguageRow", typeof(RectTransform));
+        rowGo.transform.SetParent(controlsTabContent.transform, false);
+        var rowRect = rowGo.GetComponent<RectTransform>();
+        rowRect.anchorMin = new Vector2(0.5f, 0.5f);
+        rowRect.anchorMax = new Vector2(0.5f, 0.5f);
+        rowRect.pivot = new Vector2(0.5f, 0.5f);
+        rowRect.anchoredPosition = new Vector2(0f, 42f);
+        rowRect.sizeDelta = new Vector2(780f, 44f);
+
+        TMP_FontAsset font = keybindFontAsset != null
+            ? keybindFontAsset
+            : (sensitivityValueText != null ? sensitivityValueText.font : TMP_Settings.defaultFontAsset);
+
+        var lblGo = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        lblGo.transform.SetParent(rowRect, false);
+        var lblRect = lblGo.GetComponent<RectTransform>();
+        lblRect.anchorMin = new Vector2(0f, 0.5f);
+        lblRect.anchorMax = new Vector2(0f, 0.5f);
+        lblRect.pivot = new Vector2(0f, 0.5f);
+        lblRect.anchoredPosition = new Vector2(10f, 0f);
+        lblRect.sizeDelta = new Vector2(360f, 36f);
+
+        _languageLabelText = lblGo.GetComponent<TextMeshProUGUI>();
+        if (font != null) _languageLabelText.font = font;
+        _languageLabelText.fontSize = 20f;
+        _languageLabelText.alignment = TextAlignmentOptions.MidlineLeft;
+        _languageLabelText.color = Color.white;
+        _languageLabelText.raycastTarget = false;
+
+        _viLangButton = CreateLanguageButton(rowRect, "ViLangButton", "Tiếng Việt", font, new Vector2(215f, 0f), out _viLangBg, out _viLangText);
+        _enLangButton = CreateLanguageButton(rowRect, "EnLangButton", "English", font, new Vector2(335f, 0f), out _enLangBg, out _enLangText);
+
+        _viLangButton.onClick.AddListener(() => OnLanguageSelected(GameLanguage.Vietnamese));
+        _enLangButton.onClick.AddListener(() => OnLanguageSelected(GameLanguage.English));
+
+        GameAudioManager.BindButtonsInHierarchy(rowGo);
+        RefreshLanguageButtons();
+    }
+
+    private static Button CreateLanguageButton(
+        RectTransform parent,
+        string name,
+        string label,
+        TMP_FontAsset font,
+        Vector2 pos,
+        out Image bg,
+        out TextMeshProUGUI tmp)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+        go.transform.SetParent(parent, false);
+        var rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 0.5f);
+        rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = pos;
+        rt.sizeDelta = new Vector2(110f, 36f);
+
+        bg = go.GetComponent<Image>();
+        bg.color = TabInactiveBg;
+
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = bg;
+
+        var txtGo = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        txtGo.transform.SetParent(rt, false);
+        var txtRt = txtGo.GetComponent<RectTransform>();
+        txtRt.anchorMin = Vector2.zero;
+        txtRt.anchorMax = Vector2.one;
+        txtRt.offsetMin = Vector2.zero;
+        txtRt.offsetMax = Vector2.zero;
+
+        tmp = txtGo.GetComponent<TextMeshProUGUI>();
+        if (font != null) tmp.font = font;
+        tmp.text = label;
+        tmp.fontSize = 15f;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.color = Color.white;
+        tmp.raycastTarget = false;
+        return btn;
+    }
+
+    private void OnLanguageSelected(GameLanguage lang)
+    {
+        GameSettingsManager.EnsureInstance().SetLanguage(lang);
+        RefreshUIFromSettings();
+    }
+
+    private void RefreshLanguageButtons()
+    {
+        bool en = GameLocalization.IsEnglish;
+        if (_viLangBg != null) _viLangBg.color = !en ? TabActiveBg : TabInactiveBg;
+        if (_enLangBg != null) _enLangBg.color = en ? TabActiveBg : TabInactiveBg;
+        if (_viLangText != null) _viLangText.color = !en ? TabActiveText : TabInactiveText;
+        if (_enLangText != null) _enLangText.color = en ? TabActiveText : TabInactiveText;
+    }
+
+    private void ApplySettingsPanelLanguage()
+    {
+        RefreshLanguageButtons();
+
+        Transform modal = transform.Find("ModalCard");
+        if (modal == null) modal = transform;
+
+        SetChildTmpText(modal, "HeaderTitle", GameLocalization.T("CÀI ĐẶT", "SETTINGS"));
+        SetButtonLabel(controlsTabButton, GameLocalization.T("ĐIỀU KHIỂN", "CONTROLS"));
+        SetButtonLabel(keybindsTabButton, GameLocalization.T("PHÍM TẮT", "KEYBINDS"));
+        SetButtonLabel(audioTabButton, GameLocalization.T("ÂM THANH", "AUDIO"));
+        SetButtonLabel(videoTabButton, GameLocalization.T("HÌNH ẢNH", "VIDEO"));
+
+        if (_languageLabelText != null)
+            _languageLabelText.text = GameLocalization.T("Ngôn ngữ", "Language");
+
+        if (controlsTabContent != null)
+        {
+            SetChildTmpText(controlsTabContent.transform, "SensitivityRow/Label", GameLocalization.T("Độ nhạy chuột", "Mouse Sensitivity"));
+            SetChildTmpText(controlsTabContent.transform, "InvertYRow/Label", GameLocalization.T("Đảo ngược trục Y", "Invert Y-Axis"));
+        }
+
+        if (trainingSectionRoot != null)
+        {
+            SetChildTmpText(trainingSectionRoot.transform, "TrainingHeader", GameLocalization.T("PHÒNG TẬP", "TRAINING GROUND"));
+            SetChildTmpText(trainingSectionRoot.transform, "MoveBotsToggle/Label", GameLocalization.T("Cho phép Bot di chuyển", "Allow Bot Movement"));
+            SetChildTmpText(trainingSectionRoot.transform, "ShootBotsToggle/Label", GameLocalization.T("Cho phép Bot bắn", "Allow Bot Shooting"));
+            SetButtonLabel(spawnBotButton, GameLocalization.T("Đặt Bot (G)", "Place Bot (G)"));
+            SetButtonLabel(clearBotsButton, GameLocalization.T("Xóa Bot (X)", "Clear Bots (X)"));
+        }
+
+        if (keybindFeedbackText != null && !KeyBindManager.IsListeningForKey)
+            keybindFeedbackText.text = GameLocalization.T("Nhấn vào ô phím bất kỳ để đổi • Nhấn ESC để hủy", "Click any key to rebind • Press ESC to cancel");
+        SetButtonLabel(resetKeybindsButton, GameLocalization.T("Đặt lại phím", "Reset Keybinds"));
+
+        if (audioTabContent != null)
+        {
+            SetChildTmpText(audioTabContent.transform, "MasterVolumeRow/Label", GameLocalization.T("Âm lượng tổng", "Master Volume"));
+            SetChildTmpText(audioTabContent.transform, "SfxVolumeRow/Label", GameLocalization.T("Hiệu ứng (SFX)", "Sound Effects (SFX)"));
+            SetChildTmpText(audioTabContent.transform, "BgmVolumeRow/Label", GameLocalization.T("Nhạc nền (BGM)", "Background Music (BGM)"));
+        }
+
+        if (videoTabContent != null)
+        {
+            SetChildTmpText(videoTabContent.transform, "ResolutionRow/Label", GameLocalization.T("Độ phân giải", "Resolution"));
+            SetChildTmpText(videoTabContent.transform, "DisplayModeRow/Label", GameLocalization.T("Chế độ hiển thị", "Display Mode"));
+            SetButtonLabel(applyVideoButton, GameLocalization.T("Áp dụng", "Apply"));
+        }
+
+        SetButtonLabel(resumeButton, GameLocalization.T("Tiếp tục", "Resume"));
+        SetButtonLabel(resetDefaultsButton, GameLocalization.T("Mặc định", "Reset Defaults"));
+        SetButtonLabel(mainMenuButton, GameLocalization.T("Về Menu chính", "Main Menu"));
+    }
+
+    private static void SetChildTmpText(Transform root, string path, string value)
+    {
+        if (root == null) return;
+        Transform t = root.Find(path);
+        if (t == null) return;
+        var tmp = t.GetComponent<TextMeshProUGUI>();
+        if (tmp != null) tmp.text = value;
+    }
+
+    private static void SetButtonLabel(Button btn, string value)
+    {
+        if (btn == null) return;
+        var tmp = btn.GetComponentInChildren<TextMeshProUGUI>(true);
+        if (tmp != null) tmp.text = value;
     }
 
     private async void OnReturnToMainMenuClicked()

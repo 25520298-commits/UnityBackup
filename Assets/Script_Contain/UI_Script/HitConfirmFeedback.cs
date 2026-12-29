@@ -85,7 +85,10 @@ public class HitConfirmFeedback : MonoBehaviour
         if (killed)
         {
             string money = moneyGained > 0 ? $"  <color=#{ColorUtility.ToHtmlStringRGB(UITheme.AccentHoney)}>+${moneyGained:N0}</color>" : string.Empty;
-            _killText.text = (headshot ? "HẠ GỤC · HEADSHOT" : "HẠ GỤC") + money;
+            string killTxt = headshot
+                ? GameLocalization.T("HẠ GỤC · CHÍ MẠNG", "ELIMINATION · HEADSHOT")
+                : GameLocalization.T("HẠ GỤC", "ELIMINATION");
+            _killText.text = killTxt + money;
             _killTimer = KillHoldTime;
             _killText.rectTransform.localScale = Vector3.one * 1.25f;
         }

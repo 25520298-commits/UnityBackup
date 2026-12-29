@@ -170,6 +170,7 @@ public class InMatchChatController : MonoBehaviour
         matchSync.OnOpponentJoined += HandleOpponentJoined;
         matchSync.OnOpponentLeft += HandleOpponentLeft;
         KeyBindManager.EnsureInstance().OnBindingsChanged += RefreshHintText;
+        GameSettingsManager.EnsureInstance().OnSettingsChanged += RefreshHintText;
         _isSubscribed = true;
     }
 
@@ -177,6 +178,8 @@ public class InMatchChatController : MonoBehaviour
     {
         if (KeyBindManager.Instance != null)
             KeyBindManager.Instance.OnBindingsChanged -= RefreshHintText;
+        if (GameSettingsManager.Instance != null)
+            GameSettingsManager.Instance.OnSettingsChanged -= RefreshHintText;
 
         if (!_isSubscribed || matchSync == null)
         {
@@ -343,7 +346,7 @@ public class InMatchChatController : MonoBehaviour
         string safeName = WrapNoParse(rawName);
         string safeBody = WrapNoParse(payload.text.Replace('\r', ' ').Replace('\n', ' ').Trim());
         string channelPrefix = string.Equals(payload.channel, "team", StringComparison.OrdinalIgnoreCase)
-            ? "<color=#61D2C6>[TEAM]</color> "
+            ? GameLocalization.T("<color=#61D2C6>[ĐỘI]</color> ", "<color=#61D2C6>[TEAM]</color> ")
             : string.Empty;
 
         AppendLine($"{channelPrefix}<color={nameColor}><b>{safeName}</b></color>: {safeBody}");
@@ -356,7 +359,9 @@ public class InMatchChatController : MonoBehaviour
             return;
 
         string display = ResolvePresenceName(presence);
-        AppendLine($"<color=#FFE4D6>[System]</color> {WrapNoParse(display)} joined");
+        string sysTag = GameLocalization.T("[Hệ thống]", "[System]");
+        string joinedVerb = GameLocalization.T("đã vào phòng", "joined");
+        AppendLine($"<color=#FFE4D6>{sysTag}</color> {WrapNoParse(display)} {joinedVerb}");
     }
 
     private void HandleOpponentLeft(IUserPresence presence)
@@ -366,7 +371,9 @@ public class InMatchChatController : MonoBehaviour
             _announcedJoinedUserIds.Remove(presence.UserId);
 
         string display = ResolvePresenceName(presence);
-        AppendLine($"<color=#FFE4D6>[System]</color> {WrapNoParse(display)} left");
+        string sysTag = GameLocalization.T("[Hệ thống]", "[System]");
+        string leftVerb = GameLocalization.T("đã rời phòng", "left");
+        AppendLine($"<color=#FFE4D6>{sysTag}</color> {WrapNoParse(display)} {leftVerb}");
     }
 
     private static string ResolvePresenceName(IUserPresence presence)
@@ -410,19 +417,27 @@ public class InMatchChatController : MonoBehaviour
         {
             if (teamMode)
             {
-                string chTag = _teamChannelActive ? "[TEAM]" : "[ALL]";
-                hintText.text = $"{chTag} ENTER Gửi  ·  TAB Đổi kênh  ·  ESC Huỷ";
+                string chTag = _teamChannelActive
+                    ? GameLocalization.T("[ĐỘI]", "[TEAM]")
+                    : GameLocalization.T("[TẤT CẢ]", "[ALL]");
+                hintText.text = GameLocalization.T(
+                    $"{chTag} ENTER Gửi  ·  TAB Đổi kênh  ·  ESC Huỷ",
+                    $"{chTag} ENTER Send  ·  TAB Switch Channel  ·  ESC Cancel");
             }
             else
             {
-                hintText.text = "ENTER Gửi   ·   ESC Huỷ";
+                hintText.text = GameLocalization.T("ENTER Gửi   ·   ESC Huỷ", "ENTER Send   ·   ESC Cancel");
             }
         }
         else
         {
             hintText.text = teamMode
-                ? $"Nhấn [{chatKey}] hoặc ENTER để chat (TAB đổi All/Team)"
-                : $"Nhấn [{chatKey}] hoặc ENTER để chat";
+                ? GameLocalization.T(
+                    $"Nhấn [{chatKey}] hoặc ENTER để chat (TAB đổi Tất cả/Đội)",
+                    $"Press [{chatKey}] or ENTER to chat (TAB All/Team)")
+                : GameLocalization.T(
+                    $"Nhấn [{chatKey}] hoặc ENTER để chat",
+                    $"Press [{chatKey}] or ENTER to chat");
         }
     }
 

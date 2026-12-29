@@ -212,7 +212,9 @@ public class BuyMenuController : MonoBehaviour
         {
             var tmp = title.GetComponent<TextMeshProUGUI>();
             if (tmp != null)
-                tmp.text = (_inventory != null && _inventory.IsPvPMode) ? "KHO TRANG BỊ" : "KHO TRANG BỊ TÂN BINH";
+                tmp.text = (_inventory != null && _inventory.IsPvPMode)
+                    ? GameLocalization.T("KHO TRANG BỊ", "ARMORY")
+                    : GameLocalization.T("KHO TRANG BỊ TÂN BINH", "TRAINING ARMORY");
         }
 
         if (_themeApplied) return;
@@ -293,7 +295,7 @@ public class BuyMenuController : MonoBehaviour
         }
 
         if (statWeaponNameText != null)
-            statWeaponNameText.text = $"{weapon.weaponName}  •  {weapon.category}";
+            statWeaponNameText.text = $"{weapon.weaponName}  •  {GetCategoryLabel(weapon.category)}";
 
         float totalDamage = weapon.damage * Mathf.Max(1, weapon.bulletsPerShot);
         SetBar(damageBarFill, damageValueText, totalDamage / 115f,
@@ -312,11 +314,23 @@ public class BuyMenuController : MonoBehaviour
     public void ClearWeaponStats()
     {
         if (statWeaponNameText != null)
-            statWeaponNameText.text = "Chọn vũ khí để xem chỉ số";
+            statWeaponNameText.text = GameLocalization.T("Chọn vũ khí để xem chỉ số", "Select a weapon to inspect stats");
         SetBar(damageBarFill, damageValueText, 0f, "-");
         SetBar(accuracyBarFill, accuracyValueText, 0f, "-");
         SetBar(fireRateBarFill, fireRateValueText, 0f, "-");
         SetBar(bulletSpeedBarFill, bulletSpeedValueText, 0f, "-");
+    }
+
+    private static string GetCategoryLabel(WeaponCategory cat)
+    {
+        switch (cat)
+        {
+            case WeaponCategory.Pistols: return GameLocalization.T("Súng lục", "Pistols");
+            case WeaponCategory.SMGs: return GameLocalization.T("Tiểu liên", "SMGs");
+            case WeaponCategory.Rifles: return GameLocalization.T("Súng trường", "Rifles");
+            case WeaponCategory.Heavy: return GameLocalization.T("Hạng nặng", "Heavy");
+            default: return cat.ToString();
+        }
     }
 
     private void BuildColumnCardsIfNeeded()
@@ -331,7 +345,12 @@ public class BuyMenuController : MonoBehaviour
         // Gear utility items
         if (gearColumn != null)
         {
-            _armorCard = CreateGearCard(gearColumn, $"${WeaponInventory.ArmorPrice:N0}", "Giáp Vỏ", "+50 AP • Giảm 35% sát thương (có thể vỡ)", () =>
+            _armorCard = CreateGearCard(
+                gearColumn,
+                $"${WeaponInventory.ArmorPrice:N0}",
+                GameLocalization.T("Giáp Vỏ", "Tactical Armor"),
+                GameLocalization.T("+50 AP • Giảm 35% sát thương (có thể vỡ)", "+50 AP • -35% damage taken (breakable)"),
+                () =>
             {
                 if (_inventory != null && _inventory.TryBuyArmor(out string feedback))
                 {
@@ -339,32 +358,47 @@ public class BuyMenuController : MonoBehaviour
                 }
                 else if (statusText != null)
                 {
-                    statusText.text = "Không thể mua Giáp lúc này.";
+                    statusText.text = GameLocalization.T("Không thể mua Giáp lúc này.", "Cannot buy armor right now.");
                 }
                 RefreshHeaderAndStates();
             });
 
-            CreateGearCard(gearColumn, "FREE", "Refill Ammo", "Nạp đầy đạn & băng hiện tại", () =>
+            CreateGearCard(
+                gearColumn,
+                GameLocalization.T("MIỄN PHÍ", "FREE"),
+                GameLocalization.T("Nạp đầy đạn", "Refill Ammo"),
+                GameLocalization.T("Nạp đầy đạn & băng hiện tại", "Refill current & reserve ammo"),
+                () =>
             {
                 if (_inventory != null) _inventory.RefillAmmo();
-                if (statusText != null) statusText.text = "Đã nạp đầy đạn!";
+                if (statusText != null) statusText.text = GameLocalization.T("Đã nạp đầy đạn!", "Ammo refilled!");
                 CloseBuyMenu();
             });
 
             if (!isPvP)
             {
-                CreateGearCard(gearColumn, "FREE", "Full Heal", "Hồi đầy 100% HP ngay lập tức", () =>
+                CreateGearCard(
+                    gearColumn,
+                    GameLocalization.T("MIỄN PHÍ", "FREE"),
+                    GameLocalization.T("Hồi đầy máu", "Full Heal"),
+                    GameLocalization.T("Hồi đầy 100% HP ngay lập tức", "Restore 100% HP immediately"),
+                    () =>
                 {
                     if (_inventory != null) _inventory.FullHeal();
-                    if (statusText != null) statusText.text = "Đã hồi đầy máu!";
+                    if (statusText != null) statusText.text = GameLocalization.T("Đã hồi đầy máu!", "Health restored!");
                     CloseBuyMenu();
                 });
 
-                CreateGearCard(gearColumn, "$16,000", "Reset Economy", "Cấp lại $16,000 ngân sách", () =>
+                CreateGearCard(
+                    gearColumn,
+                    "$16,000",
+                    GameLocalization.T("Đặt lại tiền", "Reset Economy"),
+                    GameLocalization.T("Cấp lại $16,000 ngân sách", "Reset budget to $16,000"),
+                    () =>
                 {
                     if (_inventory != null) _inventory.RefillMoney(16000);
                     RefreshHeaderAndStates();
-                    if (statusText != null) statusText.text = "Đã đặt lại $16,000.";
+                    if (statusText != null) statusText.text = GameLocalization.T("Đã đặt lại $16,000.", "Budget reset to $16,000.");
                 });
             }
         }
@@ -420,20 +454,24 @@ public class BuyMenuController : MonoBehaviour
         {
             if (isPvP)
             {
-                string buyState = _inventory.CanOpenPvPBuyWindow() ? "MỞ MUA" : "ĐÓNG MUA";
+                string buyState = _inventory.CanOpenPvPBuyWindow()
+                    ? GameLocalization.T("MỞ MUA", "BUY OPEN")
+                    : GameLocalization.T("ĐÓNG MUA", "BUY CLOSED");
                 string streakSuffix = string.Empty;
                 if (_matchBridge != null)
                 {
                     if (_matchBridge.LocalWinStreak >= 2)
-                        streakSuffix = $" · CHUỖI THẮNG x{_matchBridge.LocalWinStreak}";
+                        streakSuffix = GameLocalization.T($" · CHUỖI THẮNG x{_matchBridge.LocalWinStreak}", $" · WIN STREAK x{_matchBridge.LocalWinStreak}");
                     else if (_matchBridge.LocalLossStreak >= 2)
-                        streakSuffix = $" · THƯỞNG THUA x{_matchBridge.LocalLossStreak}";
+                        streakSuffix = GameLocalization.T($" · THƯỞNG THUA x{_matchBridge.LocalLossStreak}", $" · LOSS BONUS x{_matchBridge.LocalLossStreak}");
                 }
                 modeBadgeText.text = $"R{(_matchBridge != null ? Mathf.Max(1, _matchBridge.CurrentRound) : 1)} · {buyState}{streakSuffix}";
             }
             else
             {
-                modeBadgeText.text = _inventory.freeTrainingMode ? "SÂN TẬP · MUA MIỄN PHÍ" : "CHẾ ĐỘ KINH TẾ";
+                modeBadgeText.text = _inventory.freeTrainingMode
+                    ? GameLocalization.T("SÂN TẬP · MUA MIỄN PHÍ", "TRAINING · FREE BUY")
+                    : GameLocalization.T("CHẾ ĐỘ KINH TẾ", "ECONOMY MODE");
             }
         }
 
@@ -442,11 +480,11 @@ public class BuyMenuController : MonoBehaviour
             int curArmor = _inventory.CurrentArmor;
             int cost = _inventory.GetArmorPurchaseCost();
             string priceLbl = curArmor >= WeaponInventory.MaxArmor
-                ? "FULL"
-                : ((!isPvP && _inventory.freeTrainingMode) ? "FREE" : $"${cost:N0}");
+                ? GameLocalization.T("ĐẦY", "FULL")
+                : ((!isPvP && _inventory.freeTrainingMode) ? GameLocalization.T("MIỄN PHÍ", "FREE") : $"${cost:N0}");
             string sub = curArmor >= WeaponInventory.MaxArmor
-                ? $"Đang có {curArmor}/{WeaponInventory.MaxArmor} AP • Giảm 35% sát thương"
-                : $"+50 AP (hiện có {curArmor}/50) • Giảm 35% sát thương";
+                ? GameLocalization.T($"Đang có {curArmor}/{WeaponInventory.MaxArmor} AP • Giảm 35% sát thương", $"Current {curArmor}/{WeaponInventory.MaxArmor} AP • -35% damage taken")
+                : GameLocalization.T($"+50 AP (hiện có {curArmor}/50) • Giảm 35% sát thương", $"+50 AP (current {curArmor}/50) • -35% damage taken");
             _armorCard.UpdateGearState(priceLbl, sub, curArmor >= WeaponInventory.MaxArmor);
         }
 

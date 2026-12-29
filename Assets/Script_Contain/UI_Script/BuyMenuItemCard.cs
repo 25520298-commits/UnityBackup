@@ -85,9 +85,9 @@ public class BuyMenuItemCard : MonoBehaviour,
         if (_weaponData != null && priceText != null)
         {
             if (equipped)
-                priceText.text = "EQUIPPED";
+                priceText.text = GameLocalization.T("ĐANG CẦM", "EQUIPPED");
             else if (owned)
-                priceText.text = "OWNED";
+                priceText.text = GameLocalization.T("ĐÃ SỞ HỮU", "OWNED");
             else
                 priceText.text = $"${_weaponData.price:N0}";
         }
